@@ -1,7 +1,6 @@
 """D-02 consumer adapters for unavailable D-01 and M1 service credentials."""
 
 from dataclasses import dataclass
-import hmac
 import json
 import os
 from urllib.error import HTTPError, URLError
@@ -20,7 +19,7 @@ class Identity:
 
     @property
     def can_read_all(self) -> bool:
-        return bool(self.permissions & {"room:manage", "operations:read"})
+        return bool(self.permissions & {"room:manage", "operations:read", "approval:venue", "repair:dispatch"})
 
 
 def identity_mode() -> str:
@@ -94,12 +93,3 @@ def current_identity(authorization: str | None = Header(default=None)) -> Identi
 def require_admin(identity: Identity):
     if "room:manage" not in identity.permissions:
         raise Problem(403, "PERMISSION_DENIED", "room:manage permission is required")
-
-
-def require_m1(authorization: str | None = Header(default=None)):
-    expected = os.getenv("D_M1_TOKEN")
-    if not expected:
-        raise Problem(503, "SERVICE_AUTH_NOT_CONFIGURED", "M1 service credential is not configured")
-    token = bearer(authorization)
-    if not hmac.compare_digest(token.encode("utf-8"), expected.encode("utf-8")):
-        raise Problem(401, "INVALID_SERVICE_CREDENTIAL", "M1 service credential is invalid")

@@ -1,12 +1,19 @@
 """D-02 boundary validation. Business JSON uses camelCase."""
 
-from typing import Annotated
+from typing import Annotated, Literal
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 
-Name = Annotated[str, Field(strict=True, min_length=1, max_length=120)]
+Name = Annotated[str, Field(strict=True, min_length=1, max_length=60)]
 Department = Annotated[str, Field(strict=True, min_length=1, max_length=80)]
-Number = Annotated[str, Field(strict=True, min_length=1, max_length=40)]
+Number = Annotated[str, Field(strict=True, min_length=1, max_length=10)]
+RoomCode = Annotated[str, Field(pattern=r"^[A-Z0-9-]{2,20}$")]
+Building = Annotated[str, Field(min_length=1, max_length=30)]
+Floor = Annotated[int, Field(ge=-2, le=30)]
+Capacity = Annotated[int, Field(ge=1, le=500)]
+RoomType = Literal["STUDY_ROOM", "CLASSROOM", "LECTURE_HALL", "OTHER"]
+Facility = Literal["PROJECTOR", "AIR_CONDITIONER", "WHITEBOARD", "MICROPHONE", "COMPUTER"]
+SocketType = Literal["NONE", "FIXED", "RAIL"]
 HourStart = Annotated[int, Field(strict=True, ge=0, le=23)]
 HourEnd = Annotated[int, Field(strict=True, ge=1, le=24)]
 Weekday = Annotated[int, Field(strict=True, ge=0, le=6)]
@@ -32,6 +39,14 @@ class Input(BaseModel):
 
 
 class RoomCreate(Input):
+    code: RoomCode
+    building: Building
+    floor: Floor
+    roomType: RoomType
+    capacity: Capacity
+    seatReservable: bool
+    roomReservable: bool
+    facilities: list[Facility] = Field(default_factory=list)
     name: Name
     departmentId: Department | None = None
     openHour: HourStart
@@ -52,6 +67,13 @@ class Patch(Input):
 
 
 class RoomPatch(Patch):
+    building: Building | None = None
+    floor: Floor | None = None
+    roomType: RoomType | None = None
+    capacity: Capacity | None = None
+    seatReservable: bool | None = None
+    roomReservable: bool | None = None
+    facilities: list[Facility] | None = None
     name: Name | None = None
     departmentId: Department | None = None
     openHour: HourStart | None = None
@@ -62,11 +84,11 @@ class RoomPatch(Patch):
 
 class SeatCreate(Input):
     number: Number
-    hasSocket: bool = False
+    socketType: SocketType = "NONE"
     active: bool = True
 
 
 class SeatPatch(Patch):
     number: Number | None = None
-    hasSocket: bool | None = None
+    socketType: SocketType | None = None
     active: bool | None = None

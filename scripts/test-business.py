@@ -48,6 +48,18 @@ def provision_m2_disposable_database(*, admin_url, port):
     }
 
 
+def prepare_d02_test_departments(env):
+    """Load the official D-01 department catalog in the disposable D database."""
+    seed_env = {
+        **env, "D_DATABASE_URL": env["TEST_D_DATABASE_URL"],
+        "D_BOOTSTRAP_ADMIN_PASSWORD": secrets.token_hex(24),
+    }
+    subprocess.run(
+        [sys.executable, "-m", "services.d.seed", "--profile", "prod"],
+        cwd=ROOT, env=seed_env, check=True,
+    )
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--external', action='store_true')
@@ -86,6 +98,7 @@ def main():
         env.update(APP_ENV='test', M1_USE_DEV_DEPENDENCIES='1', D_USE_DEV_IDENTITY='1')
         for key in ('D_M1_TOKEN', 'M1_M2_TOKEN', 'M1_M3_TOKEN', 'M1_CHECKIN_SECRET'):
             env[key] = secrets.token_hex(32)
+        prepare_d02_test_departments(env)
         integration = ROOT / 'scripts' / 'test-m1-d-integration.py'
         if integration.exists():
             subprocess.run([sys.executable, str(integration)], cwd=ROOT, env=env, check=True)
