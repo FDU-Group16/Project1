@@ -1,10 +1,10 @@
 # Web 公共部分状态
 
-## 2026-12-11 共享测试站角色切换
+## 2026-12-11 公开测试页与共享演示数据
 
-- D-01-01、D-01-03。staging 的登录页和登录后主导航提供 `/test`，展示 §6.4 的 14 个演示账号。首次打开团队测试链接时，Web 先移除地址片段、保留路径和查询参数，再用同源 `POST /test/activate` 交换服务端签发的 HttpOnly Cookie。浏览器只把用户名和已有 D 会话提交到 `POST /test/session`，由网关核验测试授权。页面不保存邀请或演示口令。[页面](src/shared/dev/DemoAccountsPage.vue) · [测试授权请求](src/shared/dev/switch-account.ts)
-- 成功后使用同一套 D 会话、业务路由和 `/api/` 访问共享 staging 数据。拒绝、超时及服务故障保留已有浏览器会话，中途离开的请求不会覆盖身份。普通登录仍用原有密码流程。公开明文 HTTP 不发送邀请或已有 D 令牌，正式版构建消除选择器、选角入口和邀请端点。[身份契约](../../contracts/d-identity.openapi.json) · [交付任务](../../docs/tasks/2026-12-11-dev-accounts-offline-production.md)
-- Vue 类型检查、两模式构建和回环 WebKit 回归通过。浏览器用例涵盖片段即时清除、同文档链接、HttpOnly Cookie 刷新复用、严格 Origin 校验、未授权拒绝、重复点击、旧会话和晚响应、320px 及生产剔除。用正式 Nginx 配置与本机单套 PostgreSQL、D、M1、M2、M3 再验：无邀请选择管理员被拒，团队邀请只交换一次，14 个账号覆盖 10 种角色；从根站查询可预约座位、审批待办和工单成功，13 个旧令牌及最终退出的令牌均返回 401。线上版本由交付任务跟踪。[浏览器测试](tests/demo-accounts.browser.cjs)
+- D-01-01、D-01-03。开发站可直接打开 `/test`，通过 HTTP 点击 14 个演示账号中的任意一个，覆盖十种角色。测试者共用一份演示数据，能以各自角色处理其他人创建的申请和工单。团队 staging 的登录页与主导航也提供该入口。[选角页面](src/shared/dev/DemoAccountsPage.vue)
+- 浏览器将用户名发送给同源 `POST /test/session`，取得演示会话后进入 `/test/home`。业务请求统一使用 `/test/api/`，选角失败保留原身份。团队主站与演示站分别用独立的会话存储键。[会话切换](src/shared/dev/switch-account.ts) · [公共请求](src/shared/api/client.ts) · [身份契约](../../contracts/d-identity.openapi.json)
+- Vue 类型检查、生产构建、staging 根站构建、演示站构建均已通过。本机 WebKit 对三个真实构建及模拟 HTTP 响应完成回归，覆盖无登录直接从普通 HTTP 选择系统管理员、320px 角色列表、主站会话保留、角色菜单、API 路径、错误及退出。真实后端的跨浏览器验证和线上部署结果见部署交接。[浏览器回归](tests/demo-accounts.browser.cjs) · [部署说明](../../docs/deployment-staging.md)
 
 ## 2026-12-11 M1A-3 公共登录
 

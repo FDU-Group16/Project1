@@ -9,11 +9,11 @@ services:
         bind:
           create_host_path: false
       - type: bind
-        source: ./docker/staging-picker/routes.conf
-        target: /etc/nginx/project1/staging-routes/picker.conf
+        source: ./docker/role-sandbox/ingress.conf
+        target: /etc/nginx/project1/test-routes.conf
         read_only: true
-        bind:
-          create_host_path: false
+        bind: { create_host_path: false }
+      - role-sandbox-ingress:/run/role-sandbox:ro
   d-api:
     environment:
       APP_ENV: staging
@@ -27,3 +27,9 @@ services:
         read_only: true
         bind:
           create_host_path: false
+
+
+volumes:
+  role-sandbox-ingress:
+    external: true
+    name: ${SANDBOX_INGRESS_VOLUME:-campus-resource-staging-role-sandbox-ingress}

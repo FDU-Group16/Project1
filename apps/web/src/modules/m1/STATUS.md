@@ -2,7 +2,7 @@
 
 ## 2026-12-11 普通 HTTP 下的座位搜索（M1-02、M1-03）
 
-- `/m1` 和再次预约表单通过 [M1 API 适配器](api.ts) 生成 UUIDv4 幂等键。支持原生 `randomUUID` 的浏览器沿用原实现，普通 HTTP 页面用 `getRandomValues` 生成。
+- `/m1` 和再次预约表单通过 [M1 API 适配器](api.ts) 使用[公共 UUIDv4 实现](../../shared/api/idempotencyKey.ts)生成幂等键，与 M3 报修表单共用。支持原生 `randomUUID` 的浏览器沿用原实现，普通 HTTP 页面用 `getRandomValues` 生成。
 - 在同一 WebKit 环境对比 staging 基线 `c7692bb` 与修复后的构建。普通 HTTP 下，基线报错并缺少查座按钮，修复后表单正常显示。HTTPS 下表单也正常。[WebKit 回归](tests/http-seat-search.browser.cjs) 验证查座表单、预约键格式、重试复用原键和切换座位生成新键。共享 staging 的部署及学生查座结果由修复 PR 跟踪。
 
 ## 2026-12-11 M1A-3

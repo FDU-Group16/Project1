@@ -8,3 +8,8 @@
 - [身份依赖登记](DEPENDENCIES.json) 指向 [正式 D-01 契约 v1.0.0](../../../../../contracts/d-identity.openapi.json)。共享认证与 M3 的 HTTP 行为见[模块说明](README.md)。
 - 本机 Node 24 通过 `npm --prefix apps/web run typecheck` 和 `npm --prefix apps/web run build`。Chrome 对该生产构建和 HTTP 夹具执行了访客登录跳转、共享 Bearer 传递、编号搜索、新旧详情地址、NETWORK 表单提交与幂等键、仅有 seat:reserve 时拒绝创建等检查，页面错误为 0。
 - 真实身份、发件箱提供方和部署状态见 [M3 后端记录](../../../../../services/m3/STATUS.md)。前端完整链路须随目标部署验收，留存相应 Actions 或浏览器记录。
+
+## 2026-12-11 普通 HTTP 提交演示工单
+
+- `/test/m3/new` 与主站报修表单使用[公共 UUIDv4 幂等键](../../shared/api/idempotencyKey.ts)。普通 HTTP 浏览器可以提交工单，保持表单内容时重试会沿用同一键。[报修表单](pages/NewOrder.vue)
+- 本地 WebKit 在普通 HTTP 地址对真实演示站构建发送两次表单请求。修复前首次请求没有发出，修复后两次请求携带同一有效 UUIDv4。前端回归使用模拟响应，跨浏览器读取同一工单由真实服务验收。[回归用例](../../../tests/demo-accounts.browser.cjs)

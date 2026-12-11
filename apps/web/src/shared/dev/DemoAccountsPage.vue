@@ -3,7 +3,7 @@ import { onBeforeUnmount, ref } from 'vue';
 import { onBeforeRouteLeave, useRouter } from 'vue-router';
 import { auth, setSession } from '../auth/session';
 import { errorMessage } from '../api/client';
-import { activating, activationError, requestDemoSession } from './switch-account';
+import { requestDemoSession } from './switch-account';
 
 const accounts = [
   ['stu-cs-01', '张同学', '学生', '计算机学院'],
@@ -29,22 +29,21 @@ onBeforeRouteLeave(() => { attempt?.abort(); });
 onBeforeUnmount(() => { attempt?.abort(); });
 
 async function choose(username: string) {
-  if (activating.value || switching.value) return;
+  if (switching.value) return;
   switching.value = true;
   switchError.value = '';
-  activationError.value = '';
   const epoch = auth.epoch;
   const controller = new AbortController();
   attempt = controller;
   const timeout = setTimeout(() => controller.abort('timeout'), 15_000);
   try {
     const result = await requestDemoSession(username, controller.signal);
-    if (controller.signal.aborted || auth.epoch !== epoch) return;
-    setSession(result);
-    await router.replace('/');
+    if (controller.signal.aborted || epoch !== auth.epoch) return;
+    setSession({ accessToken: result.accessToken, expiresAt: result.expiresAt, user: result.user });
+    await router.replace({ name: 'home' });
   } catch (cause) {
     if (controller.signal.reason === 'timeout') switchError.value = '切换请求超时，请重试。';
-    else if (!controller.signal.aborted && auth.epoch === epoch) switchError.value = errorMessage(cause);
+    else if (!controller.signal.aborted && epoch === auth.epoch) switchError.value = errorMessage(cause);
   } finally {
     clearTimeout(timeout);
     attempt = undefined;
@@ -55,14 +54,14 @@ async function choose(username: string) {
 <template>
   <section aria-labelledby="accounts-title">
     <header class="feature-header"><h1 id="accounts-title">切换演示账号</h1>
-      <p>选择演示账号后进入团队测试站，操作会更新共享测试数据。</p>
+      <p>点击角色即可进入。所有测试者共用演示数据，可以接着处理其他人提交的预约和工单。</p>
     </header>
     <p v-if="auth.session" class="feature-note">当前登录为 {{ auth.session.user.displayName }}。</p>
-    <p v-if="activationError || switchError" class="feature-error" role="alert">{{ activationError || switchError }}</p>
-    <p v-if="activating || switching" role="status">{{ activating ? '正在验证团队测试链接…' : '正在切换账号…' }}</p>
+    <p v-if="switchError" class="feature-error" role="alert">{{ switchError }}</p>
+    <p v-if="switching" role="status">正在切换账号…</p>
     <div class="accounts-grid" aria-label="演示账号">
       <button v-for="[username, name, role, dept] in accounts" :key="username" type="button"
-        class="ui-button account-option" :disabled="activating || switching" @click="choose(username)">
+        class="ui-button account-option" :disabled="switching" @click="choose(username)">
         <strong>{{ name }} · {{ username }}</strong><span>{{ role }} · {{ dept }}</span>
       </button>
     </div>
@@ -73,4 +72,5 @@ async function choose(username: string) {
 .accounts-grid { display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 210px), 1fr)); }
 .account-option { align-items: flex-start; flex-direction: column; padding: 15px; text-align: left; }
 .account-option span { font-size: 12px; color: var(--color-muted); }
+
 </style>

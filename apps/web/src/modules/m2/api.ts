@@ -1,4 +1,4 @@
-import { ApiError, jsonBody } from '../../shared/api/client';
+import { ApiError, fetchApi, jsonBody } from '../../shared/api/client';
 import { auth, clearSession } from '../../shared/auth/session';
 
 async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
@@ -8,7 +8,7 @@ async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
   if (auth.session) headers.set('Authorization', 'Bearer ' + auth.session.accessToken);
   if (options.body) headers.set('Content-Type', 'application/json');
   const timeout = AbortSignal.timeout(15000);
-  const response = await fetch('/api/m2' + path, { ...options, headers, cache: 'no-store',
+  const response = await fetchApi('/m2' + path, { ...options, headers, cache: 'no-store',
     signal: options.signal ? AbortSignal.any([options.signal, timeout]) : timeout });
   const body = await response.json().catch(() => undefined);
   if (epoch !== auth.epoch) throw new ApiError(0, 'SESSION_CHANGED', '身份已变更，请重新打开页面。');

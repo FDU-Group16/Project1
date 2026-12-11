@@ -22,11 +22,18 @@ deployment_root="${HOME}/campus-resource-${deployment_environment}"
 if [[ "$deployment_environment" == staging ]]; then
   deployment_root="${STAGING_DEPLOYMENT_ROOT:-$deployment_root}"
 fi
+profile=${1:-standard}
+case "$profile" in
+  standard) ;;
+  --role-sandbox)
+    [[ "$deployment_environment" == staging && -n "${STAGING_DEPLOYMENT_ROOT:-}" && "${deployment_root##*/}" == role-sandbox ]] || exit 1 ;;
+  *) echo "Unknown environment profile" >&2; exit 1 ;;
+esac
 umask 077
 install -d -m 700 "$deployment_root" "$deployment_root/releases"
 
 # Lock the deployment directory and preserve untouched lines when extending dotenv.
-python3 - "$deployment_root/.env" "$web_bind_address" "$web_port" <<'PY'
+python3 - "$deployment_root/.env" "$web_bind_address" "$web_port" "$profile" <<'PY'
 import fcntl
 import os
 from pathlib import Path
@@ -111,7 +118,10 @@ fill("D_BASE_URL", "http://d-api:3104")
 fill("M1_BASE_URL", "http://m1-api:3101")
 for service in ("d", "m1", "m2", "m3"):
     driver = "postgresql+psycopg" if service == "m2" else "postgresql"
-    fill(f"{service.upper()}_DATABASE_URL", f"{driver}://campus_{service}:{secrets.token_hex(32)}@postgres:5432/campus")
+    role, database = f"campus_{service}", "campus"
+    if sys.argv[4] == "--role-sandbox" and service == "d":
+        role, database = "campus_demo_d_app", "campus_demo_d"
+    fill(f"{service.upper()}_DATABASE_URL", f"{driver}://{role}:{secrets.token_hex(32)}@postgres:5432/{database}")
 # M2's Alembic environment issues CREATE SCHEMA IF NOT EXISTS on every run.
 # Keep the required database CREATE privilege out of the API/worker login.
 if re.match(r"postgresql\+psycopg://campus_m2:.+@postgres:5432/campus(?:$|\?)",

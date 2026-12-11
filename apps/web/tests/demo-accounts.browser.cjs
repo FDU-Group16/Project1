@@ -1,201 +1,200 @@
-// NODE_PATH=<Playwright modules> node apps/web/tests/demo-accounts.browser.cjs <staging dist> <production dist>
+// NODE_PATH=<Playwright modules> node apps/web/tests/demo-accounts.browser.cjs <staging dist> <production dist> <sandbox dist>
 const { webkit } = require('playwright');
 const assert = require('node:assert/strict');
-const { randomBytes } = require('node:crypto');
-const { createServer } = require('node:http');
 const fs = require('node:fs');
 const path = require('node:path');
 
-const [staging, production] = process.argv.slice(2);
-const invite = randomBytes(24).toString('base64url');
+const origin = 'http://accounts.test';
+const [staging, production, sandbox] = process.argv.slice(2);
 const accounts = ['stu-cs-01', 'stu-cs-02', 'stu-ee-01', 'leader-cs', 'teacher-cs', 'approver-cs', 'approver-ee',
   'venue-admin', 'room-admin', 'ops-admin', 'dispatcher', 'tech-01', 'tech-02', 'sysadmin'];
-const key = 'campus.session.v1';
+const rootKey = 'campus.session.v1';
+const sandboxKey = 'campus.sandbox.session.v1';
+const student = { id: 'stu-cs-01', displayName: 'stu-cs-01', departmentId: 'CS', permissions: ['seat:reserve', 'repair:report'] };
 
 async function main() {
-  assert.ok(staging && production, 'Pass both built dist directories');
-  for (const file of fs.readdirSync(path.join(production, 'assets'))) {
-    assert.doesNotMatch(file, /DemoAccountsPage/);
-    const asset = fs.readFileSync(path.join(production, 'assets', file), 'utf8');
-    assert.doesNotMatch(asset, /["']\/test["']|\/test\/(activate|session)|切换演示账号|stu-cs-01/);
+  assert.ok(staging && production && sandbox, 'Pass staging, production and sandbox dist directories');
+  for (const directory of [staging, production]) {
+    for (const file of fs.readdirSync(path.join(directory, 'assets'))) {
+      assert.doesNotMatch(file, /DemoAccountsPage/);
+      const asset = fs.readFileSync(path.join(directory, 'assets', file), 'utf8');
+      for (const marker of ['/test/session', 'stu-cs-01']) assert.ok(!asset.includes(marker), file + ' contains ' + marker);
+      if (directory === production) assert.doesNotMatch(asset, /["']\/test["']|切换演示账号/);
+    }
   }
-  let dir = production;
-  let allowedAdminToken;
-  let activations = 0;
-  let attempts = 0;
-  let fail = false;
-  let hold;
-  let issued = 0;
-  const sessions = new Map();
-  const makeSession = username => {
-    const user = { id: username, displayName: username, departmentId: null, permissions: username === 'sysadmin' ? ['room:manage'] : ['seat:reserve'] };
-    const session = { user, accessToken: 'fixture-' + ++issued, expiresAt: new Date(Date.now() + 3600000).toISOString() };
-    sessions.set(session.accessToken, session);
-    return session;
-  };
-  // Real HTTP delivery lets WebKit enforce HttpOnly and the cookie's path scope. Service data is synthetic.
-  const server = createServer(async (req, res) => {
-    try {
-      const pathname = new URL(req.url, 'http://fixture.invalid').pathname;
-      const bearer = (req.headers.authorization || '').replace(/^Bearer /, '');
-      const cookie = (req.headers.cookie || '').includes('tester=fixture');
-      const send = (status, body) => { res.writeHead(status, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(body)); };
-      assert.ok(!req.url.includes(invite) && !(req.headers.referer || '').includes(invite));
-      if (req.method === 'POST') {
-        const parts = [];
-        for await (const chunk of req) parts.push(chunk);
-        const input = JSON.parse(Buffer.concat(parts).toString() || '{}');
-        if (pathname.startsWith('/test/') && req.headers.origin !== 'http://' + req.headers.host) {
-          return send(403, { code: 'PICKER_ORIGIN_DENIED' });
-        }
-        if (pathname === '/test/activate') {
-          activations++;
-          assert.deepEqual(Object.keys(input), ['invite']);
-          if (input.invite !== invite) return send(403, {});
-          res.setHeader('Set-Cookie', 'tester=fixture; Path=/test; HttpOnly; SameSite=Strict');
-          return send(204);
-        }
-        if (pathname === '/test/session') {
-          attempts++;
-          const { username } = input;
-          assert.deepEqual(input, { username });
-          assert.ok(accounts.includes(username));
-          if (!cookie && !(bearer && bearer === allowedAdminToken)) return send(403, {});
-          if (fail) return send(503, {});
-          if (hold) await hold;
-          const next = makeSession(username);
-          sessions.delete(bearer);
-          return send(200, next);
-        }
-        if (pathname.endsWith('/auth/logout')) { sessions.delete(bearer); return send(204); }
-        return send(404, {});
-      }
-      if (pathname.startsWith('/api/')) {
-        assert.equal(cookie, false, 'Tester cookie should be confined to /test');
-        if (pathname.endsWith('/auth/me')) return send(sessions.has(bearer) ? 200 : 401, sessions.get(bearer)?.user || {});
-        if (pathname.endsWith('/unread-count')) return send(200, { count: 0 });
-        if (pathname.endsWith('/settings')) return send(200, { maxReservationHours: 4 });
-        return send(200, { items: [] });
-      }
-      const file = pathname.startsWith('/assets/') ? path.join(dir, 'assets', path.basename(pathname)) : path.join(dir, 'index.html');
-      const types = { '.js': 'application/javascript', '.css': 'text/css', '.html': 'text/html' };
-      res.writeHead(200, { 'Content-Type': types[path.extname(file)] || 'application/octet-stream' });
-      res.end(fs.readFileSync(file));
-    } catch (error) { res.destroy(); throw error; }
-  });
-  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
-  const origin = 'http://127.0.0.1:' + server.address().port;
-  let browser;
+  const browser = await webkit.launch();
   try {
-    browser = await webkit.launch();
+    const requests = [];
+    const repairKeys = [];
+    const tokens = new Map();
+    let fail = 0;
+    let hold;
+    let sequence = 0;
+    const session = (user, accessToken) => ({ user, accessToken, expiresAt: new Date(Date.now() + 3600000).toISOString() });
+    const rootSession = session({ ...student, id: 'team', displayName: 'Team' }, 'team-fixture');
     const page = await browser.newPage({ viewport: { width: 320, height: 800 } });
     page.setDefaultTimeout(5000);
-    await page.addInitScript(() => {
-      const fetchRequest = window.fetch;
-      window.fetch = function(input, options) {
-        if (input === '/test/activate') window.inviteScrubbedAtExchange = !location.hash;
-        return fetchRequest.call(this, input, options);
-      };
+    // Three real Web builds, two independent service fixtures, all served in the same browser origin.
+    let rootBuild = production;
+    await page.route('**/*', async route => {
+      const req = route.request();
+      const url = new URL(req.url());
+      if (url.origin !== origin) return route.abort();
+      const p = url.pathname;
+      const inSandbox = rootBuild === staging && (p === '/test' || p.startsWith('/test/'));
+      const dir = inSandbox ? sandbox : rootBuild;
+      if (p.includes('/assets/')) return route.fulfill({ path: path.join(dir, 'assets', path.basename(p)) });
+      if (req.isNavigationRequest()) return route.fulfill({ path: path.join(dir, 'index.html') });
+      const bearer = (await req.headerValue('Authorization') || '').replace(/^Bearer /, '');
+      requests.push({ path: p, source: new URL(req.frame().url()).pathname, bearer });
+      if (p === '/test/session') {
+        assert.equal(req.method(), 'POST');
+        const { username } = req.postDataJSON();
+        assert.deepEqual(req.postDataJSON(), { username }, 'Picker may send only the selected username in the body');
+        assert.ok(accounts.includes(username));
+        assert.ok(!bearer || tokens.has(bearer), 'Picker received a token outside the sandbox');
+        if (hold) await hold;
+        if (fail) return route.fulfill({ status: fail, json: {} });
+        const permissions = username === 'approver-cs' ? ['application:create', 'approval:dept', 'room:manage'] : student.permissions;
+        const user = { ...student, id: username, displayName: username, permissions };
+        const next = session(user, 'sandbox-fixture-' + ++sequence);
+        if (bearer) tokens.delete(bearer);
+        tokens.set(next.accessToken, user);
+        return route.fulfill({ json: next });
+      }
+      if (p.endsWith('/auth/me')) {
+        const user = inSandbox ? tokens.get(bearer) : (bearer === rootSession.accessToken && rootSession.user);
+        return route.fulfill({ status: user ? 200 : 401, json: user || {} });
+      }
+      if (p.endsWith('/auth/logout')) {
+        assert.ok(inSandbox && tokens.delete(bearer));
+        return route.fulfill({ status: 204 });
+      }
+      if (p.endsWith('/notifications/unread-count')) return route.fulfill({ json: { count: 0 } });
+      if (p.endsWith('/settings')) return route.fulfill({ json: { maxReservationHours: 4 } });
+      if (p.endsWith('/m3/v1/rooms')) return route.fulfill({ json: { items: [{ id: 'r', name: 'Demo' }] } });
+      if (p.endsWith('/m3/v1/work-orders') && req.method() === 'POST') {
+        repairKeys.push(await req.headerValue('Idempotency-Key'));
+        return route.fulfill({ status: 503, json: {} });
+      }
+      if (p.endsWith('/m3/v1/me')) return route.fulfill({ json: { id: 'reporter', name: 'Reporter', role: 'reporter' } });
+      return route.fulfill({ json: { items: [], total: 0 } });
     });
-    const choose = username => page.getByRole('button', { name: new RegExp(' · ' + username + ' ') }).click();
-    const panel = () => page.getByRole('link', { name: '切换演示账号', exact: true }).click();
-    const stored = () => page.evaluate(k => JSON.parse(sessionStorage.getItem(k)), key);
     const heading = page.getByRole('heading', { name: '切换演示账号' });
+    const panel = () => page.getByRole('link', { name: '切换演示账号', exact: true }).click();
+    const choose = name => page.getByRole('button', { name: new RegExp(' · ' + name + ' ') }).click();
+    const read = key => page.evaluate(k => JSON.parse(sessionStorage.getItem(k)), key);
 
     await page.goto(origin + '/test');
     await page.getByRole('heading', { name: '这个页面暂时找不到' }).waitFor();
     await page.goto(origin + '/login');
     await page.getByLabel('密码', { exact: true }).waitFor();
     assert.equal(await page.getByRole('link', { name: '切换演示账号' }).count(), 0);
-    dir = staging;
-    await page.reload();
+    rootBuild = staging;
+    await page.goto(origin + '/test');
+    await heading.waitFor();
+    assert.equal(await page.evaluate(() => window.isSecureContext), false, 'Exercise plain public HTTP');
+    assert.equal(await read(rootKey), null);
+    assert.equal(await read(sandboxKey), null);
+    assert.equal(await page.locator('input').count(), 0);
+    await choose('sysadmin');
+    await page.waitForURL(origin + '/test/home');
+    assert.equal((await read(sandboxKey)).user.id, 'sysadmin');
+    assert.equal(await read(rootKey), null);
+    assert.equal(requests.some(req => req.path === '/test/activate'), false);
+    await page.locator('.account-link').click();
+    await page.getByRole('button', { name: '退出登录' }).click();
+    await heading.waitFor();
+    await page.goto(origin + '/login');
+    await page.getByLabel('密码', { exact: true }).waitFor();
+    assert.equal(await page.getByRole('link', { name: '切换演示账号' }).getAttribute('href'), '/test');
+    await page.evaluate(([key, value]) => sessionStorage.setItem(key, JSON.stringify(value)), [rootKey, rootSession]);
+    await page.goto(origin + '/');
+    await page.locator('.account-link').filter({ hasText: 'Team' }).waitFor();
     await panel();
     await heading.waitFor();
     assert.equal(await page.locator('input').count(), 0);
     assert.deepEqual(await page.locator('.account-option strong').allTextContents().then(labels => labels.map(label => label.split(' · ')[1])), accounts);
-    await choose('sysadmin');
-    await page.getByRole('alert').filter({ hasText: '请从团队测试链接进入' }).waitFor();
-    assert.equal(await stored(), null);
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), '320px picker overflows');
+    assert.equal(await read(sandboxKey), null);
+    assert.equal(await page.getByText('Team', { exact: true }).count(), 0);
 
-    const failedActivation = page.waitForResponse(r => r.url().endsWith('/test/activate'));
-    await page.evaluate(() => { location.hash = 'invite=invalid-fixture'; });
-    assert.equal((await failedActivation).status(), 403);
-    await page.waitForURL(origin + '/test');
-    await page.goto(origin + '/test?source=team#invite=' + invite);
-    await page.waitForURL(origin + '/test?source=team');
-    await heading.waitFor();
-    await page.waitForFunction(() => window.inviteScrubbedAtExchange === true);
-    await choose('sysadmin');
-    await page.waitForURL(origin + '/');
-    const first = await stored();
+    await choose('approver-cs');
+    await page.waitForURL(origin + '/test/home');
     await page.getByRole('link', { name: '空间管理' }).waitFor();
-    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
-    assert.equal(activations, 2);
-    assert.equal(await page.evaluate(secret => JSON.stringify([sessionStorage, localStorage, history.state]).includes(secret), invite), false);
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), '320px navigation overflows');
+    const first = await read(sandboxKey);
+    assert.ok(first && first.accessToken !== rootSession.accessToken);
+    for (const [location, endpoint] of [['/m2', '/m2/v1/rooms'], ['/m2/tasks', '/m2/v1/approval-tasks']]) {
+      const queried = page.waitForRequest(req => new URL(req.url()).pathname === '/test/api' + endpoint);
+      await page.goto(origin + '/test' + location);
+      await queried;
+    }
     await panel();
-    assert.equal(await page.evaluate(() => document.cookie.includes('tester=')), false);
-    await page.reload();
-    await heading.waitFor();
-    assert.equal(activations, 2, 'Refreshing the cleaned URL must not replay the invitation');
-    fail = true;
+    for (const status of [403, 503]) {
+      fail = status;
+      await choose('stu-cs-01');
+      await page.getByRole('alert').waitFor();
+      assert.deepEqual(await read(sandboxKey), first);
+    }
+    fail = 0;
     await choose('stu-cs-01');
-    await page.getByRole('alert').waitFor();
-    assert.deepEqual(await stored(), first);
-    fail = false;
-    await choose('stu-cs-01');
-    await page.waitForURL(origin + '/');
-    const second = await stored();
-    assert.equal(second.user.id, 'stu-cs-01');
-    assert.equal(sessions.has(first.accessToken), false);
-    await page.goto(origin + '/m1');
-    await page.getByRole('button', { name: '查询座位' }).waitFor();
-    await page.context().clearCookies();
-    await panel();
-    await choose('sysadmin');
-    await page.getByRole('alert').filter({ hasText: '请从团队测试链接进入' }).waitFor();
-    assert.deepEqual(await stored(), second);
+    await page.waitForURL(origin + '/test/home');
+    const second = await read(sandboxKey);
+    assert.notEqual(first.accessToken, second.accessToken);
+    assert.equal(tokens.has(first.accessToken), false);
+    assert.equal(await page.getByRole('link', { name: '空间管理' }).count(), 0);
+    for (const [location, endpoint] of [['/m1', '/m1/api/v1/settings'], ['/m3', '/m3/v1/me']]) {
+      const queried = page.waitForRequest(req => new URL(req.url()).pathname === '/test/api' + endpoint);
+      await page.goto(origin + '/test' + location);
+      await queried;
+    }
 
-    const admin = makeSession('sysadmin');
-    allowedAdminToken = admin.accessToken;
-    await page.evaluate(([k, value]) => sessionStorage.setItem(k, JSON.stringify(value)), [key, admin]);
-    await page.reload();
+    await page.goto(origin + '/test/m3/new');
+    await page.locator('select').first().selectOption('r');
+    await page.locator('input[type=text]').fill('Desk light');
+    await page.locator('textarea').fill('The reading lamp does not turn on.');
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const sent = page.waitForResponse(r => r.url().endsWith('/test/api/m3/v1/work-orders') && r.request().method() === 'POST');
+      await page.locator('button[type=submit]').click();
+      await sent;
+      await page.getByRole('alert').waitFor();
+    }
+    assert.match(repairKeys[0], /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+    assert.equal(repairKeys[1], repairKeys[0], 'Retry must reuse the repair request ID');
+
+    await page.locator('.account-link').click();
+    await page.getByRole('button', { name: '退出登录' }).click();
     await heading.waitFor();
-    const before = attempts;
+    assert.equal(await read(sandboxKey), null);
+    assert.deepEqual(await read(rootKey), rootSession);
+    const before = requests.filter(req => req.path === '/test/session').length;
     let release;
     hold = new Promise(resolve => { release = resolve; });
-    const started = page.waitForRequest(req => req.url().endsWith('/test/session'));
-    await page.getByRole('button', { name: / · tech-01 / }).evaluate(button => { button.click(); button.click(); });
-    await started;
+    const pending = page.waitForRequest(req => req.url().endsWith('/test/session'));
+    await page.getByRole('button', { name: / · sysadmin / }).evaluate(button => { button.click(); button.click(); });
+    await pending;
     assert.equal(await page.locator('.account-option:enabled').count(), 0);
+    assert.equal(requests.filter(req => req.path === '/test/session').length, before + 1);
     await page.getByRole('link', { name: '校园资源平台首页' }).click();
-    await page.waitForURL(origin + '/');
+    await page.waitForURL(origin + '/test/home');
     release();
     await page.waitForLoadState('networkidle');
-    assert.equal(attempts, before + 1);
-    assert.deepEqual(await stored(), admin, 'A late result must not install a different user');
-    assert.ok([...sessions.values()].some(s => s.user.id === 'tech-01'), 'Existing admin could select a role without an invitation cookie');
-    const insecure = await browser.newPage();
-    const sent = [];
-    await insecure.addInitScript(([k, value]) => sessionStorage.setItem(k, JSON.stringify(value)), [key, admin]);
-    await insecure.route('http://picker.test/**', route => {
-      const p = new URL(route.request().url()).pathname;
-      if (route.request().isNavigationRequest()) return route.fulfill({ path: path.join(staging, 'index.html') });
-      if (p.startsWith('/assets/')) return route.fulfill({ path: path.join(staging, 'assets', path.basename(p)) });
-      sent.push(p);
-      return route.fulfill({ status: 403, json: {} });
-    });
-    await insecure.goto('http://picker.test/test?team=1#invite=blocked-fixture');
-    await insecure.waitForURL('http://picker.test/test?team=1');
-    assert.equal(await insecure.evaluate(() => isSecureContext), false);
-    await insecure.getByRole('button', { name: / · sysadmin / }).click();
-    await insecure.getByRole('alert').filter({ hasText: '当前地址未开放安全测试入口' }).waitFor();
-    assert.deepEqual(sent, [], 'No invitations or Bearer requests over insecure public HTTP');
-    console.log('PASS invitation exchange, URL cleanup, HttpOnly cookie, role gate, shared session, retry, cancellation and production exclusion');
-  } finally {
-    if (browser) await browser.close();
-    server.closeAllConnections();
-    await new Promise(resolve => server.close(resolve));
-  }
+    assert.equal(await read(sandboxKey), null, 'An abandoned successful switch must not install a session');
+    assert.deepEqual(await read(rootKey), rootSession);
+    await page.goto(origin + '/');
+    await page.locator('.account-link').filter({ hasText: 'Team' }).waitFor();
+    for (const { path: p, source, bearer } of requests) {
+      if (source === '/test' || source.startsWith('/test/')) {
+        assert.ok(p.startsWith('/test/'), 'Sandbox requested main site API ' + p);
+        assert.notEqual(bearer, rootSession.accessToken);
+      } else {
+        assert.ok(!p.startsWith('/test/'), 'Main SPA requested sandbox API ' + p);
+        assert.ok(!bearer.startsWith('sandbox-fixture-'));
+      }
+    }
+    console.log('PASS three builds, password-free picker, separate sessions, all service URL prefixes, errors, pending and logout');
+  } finally { await browser.close(); }
 }
 
-main().catch(error => { console.error(error.message.replaceAll(invite, '[redacted]')); process.exitCode = 1; });
+main().catch(error => { console.error(error.message); process.exitCode = 1; });
