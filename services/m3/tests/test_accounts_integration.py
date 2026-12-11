@@ -92,7 +92,7 @@ def verify_d_delivery(order, sessions, env, request):
     assert all(item["result"] == "SUCCESS" and item["target"]["code"] == order["code"] for item in audits["items"])
 
 
-def run():
+def run(*, browser_check=None):
     for service in ("M1", "D", "M3"):
         if not os.getenv(f"TEST_{service}_DATABASE_URL", "").startswith("postgresql://"):
             raise RuntimeError(f"Explicit disposable TEST_{service}_DATABASE_URL is required")
@@ -250,6 +250,8 @@ def run():
         sessions["sysadmin"] = request("d", "POST", "/api/v1/auth/login",
                                        json={"username": "sysadmin", "password": env["D_DEMO_PASSWORD"]})
         verify_d_delivery(order, sessions, env, request)
+        if browser_check is not None:
+            browser_check(ports, env["D_DEMO_PASSWORD"])
         old_token = sessions["stu-cs-01"]["accessToken"]
         request("d", "POST", "/api/v1/auth/logout", "stu-cs-01", expected=204)
         request("d", "GET", "/api/v1/auth/me", token=old_token, expected=401)

@@ -65,4 +65,4 @@ bash scripts/check.sh
 
 正式账号与实际 D/M1/M3 的 HTTP 联测、通知和审计验收见 `tests/test_accounts_integration.py`。`tests/integration_real_providers.py` 独立验证 M1 写回与 D-02 房间范围，使用测试目录内的 HTTP 身份夹具。依赖登记见 [清单](docs/dependencies.md)。
 
-浏览器端的独立工单流程由 `tests/browser_real_providers.py` 启动隔离的 M1、M3、D-02、测试身份夹具和 Vite，运行 `tests/browser-flow.cjs`。通过共享密码登录与注销的正式 D-01 证据由上面的 HTTP 联测提供。
+正式账号浏览器验收使用同一组 `TEST_*_DATABASE_URL` 与 `M3_TEST_ALLOW_RESET=1`。安装已有的 Web 依赖、Chrome 和 Playwright 后，运行 `.venv/bin/python services/m3/tests/browser_real_providers.py`（可通过 `NODE_PATH` 指定 Playwright）。脚本启动真实 D、M1、M3 和 Vite，使用 D-01 的演示账号验证报修、派单、维修、返工、验收、评价及退出后的访问限制。公共 Web 的独立测试仍在 `apps/web/tests/`。
