@@ -46,11 +46,27 @@ jobs:
     permissions:
       contents: read
       packages: write
+      pull-requests: read
     steps:
       - uses: actions/checkout@v4
-      - name: Set repository image names
+        with:
+          fetch-depth: 0
+      - name: Set repository image names and API version
         id: images
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
+          version="$(git tag --points-at "$GITHUB_SHA" --sort=-version:refname --list 'v[0-9]*.[0-9]*.[0-9]*' | sed -n '1p')"
+          if [[ -z "$version" ]]; then
+            # The release manager creates the tag after the first production deployment.
+            title="$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/pulls" |
+              jq -r --arg sha "$GITHUB_SHA" '[.[] | select(.merged_at and .base.ref == "main" and .merge_commit_sha == $sha)][0].title // ""')"
+            release_title='^release\(infra\): (v[0-9]+\.[0-9]+\.[0-9]+) \['
+            version=dev
+            if [[ "$title" =~ $release_title ]]; then version="${BASH_REMATCH[1]}"; fi
+          fi
+          printf 'version=%s\nbuilt_at=%s\n' "$version" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_OUTPUT"
           image_name="$(printf '%s' "$GITHUB_REPOSITORY" | tr '[:upper:]' '[:lower:]')"
           printf 'prefix=ghcr.io/%s\n' "$image_name" >> "$GITHUB_OUTPUT"
       - uses: docker/setup-buildx-action@v4
@@ -70,6 +86,10 @@ jobs:
           pull: true
           push: true
           tags: ${{ steps.images.outputs.prefix }}-api:${{ github.sha }}
+          build-args: |
+            GIT_SHA=${{ github.sha }}
+            BUILT_AT=${{ steps.images.outputs.built_at }}
+            APP_VERSION=${{ steps.images.outputs.version }}
           labels: |
             org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
             org.opencontainers.image.revision=${{ github.sha }}

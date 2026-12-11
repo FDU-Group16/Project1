@@ -171,23 +171,25 @@ def run():
         assert request("d", "GET", "/api/v1/auth/me", "stu-cs-01") == sessions["stu-cs-01"]["user"]
         assert request("m3", "GET", "/api/m3/v1/me", "stu-cs-01")["role"] == "reporter"
         rooms = request("m3", "GET", "/api/m3/v1/rooms", "stu-cs-01")["items"]
-        assert "demo-room-public" in {room["id"] for room in rooms}
-        assert "demo-room-ee" not in {room["id"] for room in rooms}
+        # D-02-05 permits reporters to select active repair locations across departments.
+        assert {"demo-H3-101", "demo-H3-205", "demo-H2-302"} <= {room["id"] for room in rooms}
         request("d", "GET", "/api/v1/repair-technicians", "stu-cs-01", expected=403)
         request("m3", "GET", "/api/m3/v1/technicians", "tech-01", expected=403)
         roster = request("m3", "GET", "/api/m3/v1/technicians", "dispatcher")["items"]
         assert {item["id"] for item in roster} == {sessions[name]["user"]["id"] for name in ("tech-01", "tech-02")}
         request("d", "POST", "/api/v1/rooms", "dispatcher", expected=403,
-                json={"name": "Must not be created", "openHour": 8, "closeHour": 22, "weekdays": [0]})
+                json={"code": "M3-REJECTED", "building": "Test", "floor": 1,
+                      "roomType": "STUDY_ROOM", "capacity": 40, "seatReservable": True, "roomReservable": False,
+                      "name": "Must not be created", "openHour": 8, "closeHour": 22, "weekdays": [0]})
         order = request("m3", "POST", "/api/m3/v1/work-orders", "stu-cs-01", expected=201,
-                        headers={"Idempotency-Key": str(uuid4())}, json={"roomId": "demo-room-public", "category": "electrical",
+                        headers={"Idempotency-Key": str(uuid4())}, json={"roomId": "demo-H3-101", "category": "electrical",
                         "title": "真实密码账号集成验收", "description": "通过真实登录、D02、M3与M1验证完整流程"})
         request("m3", "GET", f"/api/m3/v1/work-orders/{order['id']}", "tech-02", expected=404)
         action(order, "assign", "stu-cs-01", expected=403, assigneeId=sessions["tech-01"]["user"]["id"])
         action(order, "assign", "dispatcher", assigneeId=sessions["tech-01"]["user"]["id"])
         action(order, "start", "tech-02", expected=404)
         start_at = (datetime.now(timezone.utc) + timedelta(days=3)).replace(hour=6, minute=0, second=0, microsecond=0)
-        query = {"roomId": "demo-room-public", "startsAt": stamp(start_at), "endsAt": stamp(start_at + timedelta(hours=1))}
+        query = {"roomId": "demo-H3-101", "startsAt": stamp(start_at), "endsAt": stamp(start_at + timedelta(hours=1))}
         seats = request("m1", "GET", "/api/v1/seats", "stu-cs-01", params=query)["items"]
         assert seats, "Real M1 must accept the newly authenticated student and find seeded seats"
         action(order, "start", "tech-01")

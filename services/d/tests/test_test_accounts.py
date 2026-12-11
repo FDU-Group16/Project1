@@ -56,7 +56,7 @@ class IdentityCutoverPostgresTests(unittest.TestCase):
 
     def clear(self):
         with self.db.connection() as conn:
-            conn.execute("TRUNCATE test_accounts, departments, users, roles, login_limits CASCADE")
+            conn.execute("TRUNCATE test_accounts, users, roles, login_limits CASCADE")
 
     def test_D_01_01_old_login_and_session_rejected_after_cutover(self):
         # Migration 002 remains in the database of an upgraded deployment.

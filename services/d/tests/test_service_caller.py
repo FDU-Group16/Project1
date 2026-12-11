@@ -21,7 +21,7 @@ class ServiceCallerTests(unittest.TestCase):
 
     def test_M1A_1_service_caller_rejects_wrong_or_disallowed_token(self):
         with patch.dict(os.environ, {"D_M1_TOKEN": "m1-test-token", "D_OTHER_TOKEN": "outside-test-token"}, clear=True):
-            for header in (b"Bearer wrong-test-token", b"Bearer outside-test-token", b"Basic m1-test-token"):
+            for header in (b"Bearer wrong-test-token", b"Bearer m1-test-tokenX", b"Bearer outside-test-token", b"Basic m1-test-token"):
                 with self.subTest(header=header), self.assertRaises(Problem) as caught:
                     self.caller(header)
                 self.assertEqual((caught.exception.status, caught.exception.code), (401, "SERVICE_TOKEN_INVALID"))

@@ -1,77 +1,141 @@
-"""Room/seat master data. Each write is atomic inside D's own schema."""
+"""Room and seat master data. Each write is atomic inside D's schema."""
 
 from uuid import uuid4
-from fastapi import APIRouter, Depends
-from pydantic import ValidationError
 
-from services.platform import Database, Problem
-from services.d.dependencies import Identity, current_identity, require_admin, require_m1
-from services.d.models import RoomCreate, RoomPatch, SeatCreate, SeatPatch
+from fastapi import APIRouter, Depends, Query, Request
+from psycopg import sql
+from psycopg.errors import UniqueViolation
+
+from services.d.dependencies import Identity, current_identity, require_admin
+from services.d.models import Facility, RoomCreate, RoomPatch, RoomType, SeatCreate, SeatPatch
+from services.platform import Database, Problem, require_service_caller
 
 router = APIRouter()
 db = Database("d")
 
+ROOM_COLUMNS = {
+    "id": "id", "code": "code", "name": "name", "building": "building", "floor": "floor",
+    "roomType": "room_type", "capacity": "capacity", "departmentId": "department_id",
+    "openHour": "open_hour", "closeHour": "close_hour", "weekdays": "weekdays",
+    "seatReservable": "seat_reservable", "roomReservable": "room_reservable",
+    "facilities": "facilities", "active": "active", "retired": "retired",
+}
+
 
 def room_json(row: dict) -> dict:
-    return {"id": row["id"], "name": row["name"], "departmentId": row["department_id"],
-            "openHour": row["open_hour"], "closeHour": row["close_hour"], "weekdays": row["weekdays"],
-            "active": row["active"], "retired": row["retired"]}
+    return {field: row[column] for field, column in ROOM_COLUMNS.items()}
 
 
 def seat_json(row: dict) -> dict:
     return {"id": row["id"], "roomId": row["room_id"], "number": row["number"],
-            "hasSocket": row["has_socket"], "active": row["active"], "retired": row["retired"]}
+            "socketType": row["socket_type"], "hasSocket": row["socket_type"] != "NONE",
+            "active": row["active"], "retired": row["retired"]}
+
+
+def check_department(conn, department_id: str | None):
+    if department_id is None:
+        return
+    if conn.execute("SELECT to_regclass('departments') AS name").fetchone()["name"] is None:
+        raise Problem(503, "DEPENDENCY_UNAVAILABLE", "院系目录暂不可用")
+    department = conn.execute(
+        "SELECT code FROM departments WHERE code = upper(%s)", (department_id,)
+    ).fetchone()
+    if department is None:
+        raise Problem(422, "INVALID_REQUEST", "院系不存在")
 
 
 def get_room(conn, room_id: str, *, lock=False) -> dict:
     row = conn.execute("SELECT * FROM rooms WHERE id=%s" + (" FOR UPDATE" if lock else ""), (room_id,)).fetchone()
     if row is None:
-        raise Problem(404, "ROOM_NOT_FOUND", "Room does not exist")
+        raise Problem(404, "ROOM_NOT_FOUND", "房间不存在")
     return row
 
 
-def check_room_access(room: dict, identity: Identity):
+def room_access_error(room: dict, identity: Identity) -> Problem | None:
     if identity.can_read_all:
-        return
+        return None
     if not room["active"] or room["retired"]:
-        raise Problem(404, "ROOM_NOT_FOUND", "Room is not available")
-    if room["department_id"] is not None and room["department_id"] != identity.department_id:
-        raise Problem(403, "ROOM_ACCESS_DENIED", "Room is restricted to another department")
+        return Problem(404, "ROOM_NOT_FOUND", "房间不存在")
+    if "repair:report" in identity.permissions:
+        return None
+    can_book = (
+        ("seat:reserve" in identity.permissions and room["seat_reservable"])
+        or ("application:create" in identity.permissions and room["room_reservable"])
+    )
+    if not can_book:
+        return Problem(404, "ROOM_NOT_FOUND", "房间不存在")
+    department = room["department_id"]
+    if department is not None and department.upper() != (identity.department_id or "").upper():
+        return Problem(403, "ROOM_FORBIDDEN", "该自习室仅对本院系开放")
+    return None
+
+
+def check_room_access(room: dict, identity: Identity):
+    error = room_access_error(room, identity)
+    if error:
+        raise error
 
 
 def ensure_not_retired(row: dict, kind: str):
     if row["retired"]:
-        raise Problem(409, "RESOURCE_RETIRED", f"Retired {kind} cannot be changed")
+        code, detail = ("ROOM_RETIRED", "已注销的房间不可修改") if kind == "room" else (
+            "RESOURCE_RETIRED", "已注销的座位不可修改")
+        raise Problem(409, code, detail)
 
 
 def locked_seat(conn, seat_id: str) -> tuple[dict, dict]:
     initial = conn.execute("SELECT room_id FROM seats WHERE id=%s", (seat_id,)).fetchone()
     if initial is None:
-        raise Problem(404, "SEAT_NOT_FOUND", "Seat does not exist")
-    # Every seat write locks parent first, matching room retirement lock order.
+        raise Problem(404, "SEAT_NOT_FOUND", "座位不存在")
+    # Seat writes follow the same parent-first lock order as room retirement.
     room = get_room(conn, initial["room_id"], lock=True)
     seat = conn.execute("SELECT * FROM seats WHERE id=%s FOR UPDATE", (seat_id,)).fetchone()
     return room, seat
 
 
 @router.get("/api/v1/rooms")
-def list_rooms(identity: Identity = Depends(current_identity)):
+def list_rooms(
+    identity: Identity = Depends(current_identity),
+    building: str | None = Query(default=None, min_length=1, max_length=30),
+    roomType: RoomType | None = None,
+    seatReservable: bool | None = None,
+    roomReservable: bool | None = None,
+    minCapacity: int | None = Query(default=None, ge=1, le=500),
+    facility: Facility | None = None,
+):
+    comparisons = [
+        ("building = %s", building),
+        ("room_type = %s", roomType),
+        ("seat_reservable = %s", seatReservable),
+        ("room_reservable = %s", roomReservable),
+        ("capacity >= %s", minCapacity),
+        ("%s = ANY(facilities)", facility),
+    ]
+    constraints = [(condition, value) for condition, value in comparisons if value is not None]
+    query = "SELECT * FROM rooms"
+    if constraints:
+        query += " WHERE " + " AND ".join(condition for condition, _ in constraints)
     with db.connection() as conn:
-        if identity.can_read_all:
-            rows = conn.execute("SELECT * FROM rooms ORDER BY name,id").fetchall()
-        else:
-            rows = conn.execute("SELECT * FROM rooms WHERE active AND NOT retired AND (department_id IS NULL OR department_id=%s) ORDER BY name,id", (identity.department_id,)).fetchall()
-        return {"items": [room_json(row) for row in rows]}
+        rows = conn.execute(query + " ORDER BY building,code", [value for _, value in constraints]).fetchall()
+        return {"items": [room_json(row) for row in rows if room_access_error(row, identity) is None]}
 
 
 @router.post("/api/v1/rooms", status_code=201)
 def create_room(body: RoomCreate, identity: Identity = Depends(current_identity)):
     require_admin(identity)
-    with db.connection() as conn:
-        row = conn.execute("""INSERT INTO rooms(id,name,department_id,open_hour,close_hour,weekdays,active)
-            VALUES (%s,%s,%s,%s,%s,%s,%s) RETURNING *""",
-            (str(uuid4()), body.name, body.departmentId, body.openHour, body.closeHour, body.weekdays, body.active)).fetchone()
-        return room_json(row)
+    fields = {"id": str(uuid4()), **body.model_dump()}
+    columns = [sql.Identifier(ROOM_COLUMNS[field]) for field in fields]
+    query = sql.SQL("INSERT INTO rooms ({}) VALUES ({}) RETURNING *").format(
+        sql.SQL(", ").join(columns), sql.SQL(", ").join(sql.Placeholder() for _ in fields)
+    )
+    try:
+        with db.connection() as conn:
+            check_department(conn, body.departmentId)
+            return room_json(conn.execute(query, list(fields.values())).fetchone())
+    except UniqueViolation as exc:
+        if exc.diag.constraint_name != "rooms_code_unique":
+            raise
+        raise Problem(409, "ROOM_CODE_TAKEN", "房间编码已存在") from exc
 
 
 @router.get("/api/v1/rooms/{room_id}")
@@ -85,26 +149,26 @@ def read_room(room_id: str, identity: Identity = Depends(current_identity)):
 @router.patch("/api/v1/rooms/{room_id}")
 def update_room(room_id: str, body: RoomPatch, identity: Identity = Depends(current_identity)):
     require_admin(identity)
+    changes = body.model_dump(exclude_unset=True)
     with db.connection() as conn:
         row = get_room(conn, room_id, lock=True)
         ensure_not_retired(row, "room")
-        merged = {key: value for key, value in room_json(row).items() if key not in {"id", "retired"}}
-        merged.update(body.model_dump(exclude_unset=True))
-        try:
-            validated = RoomCreate.model_validate(merged)
-        except ValidationError as exc:
-            raise Problem(422, "INVALID_OPENING_HOURS", "openHour must precede closeHour") from exc
-        row = conn.execute("""UPDATE rooms SET name=%s,department_id=%s,open_hour=%s,close_hour=%s,weekdays=%s,active=%s
-            WHERE id=%s RETURNING *""", (validated.name, validated.departmentId, validated.openHour,
-            validated.closeHour, validated.weekdays, validated.active, room_id)).fetchone()
-        return room_json(row)
+        if changes.get("openHour", row["open_hour"]) >= changes.get("closeHour", row["close_hour"]):
+            raise Problem(422, "INVALID_OPENING_HOURS", "开放开始小时必须早于结束小时")
+        if "departmentId" in changes and changes["departmentId"] != row["department_id"]:
+            check_department(conn, changes["departmentId"])
+        assignments = [sql.SQL("{} = %s").format(sql.Identifier(ROOM_COLUMNS[key])) for key in changes]
+        query = sql.SQL("UPDATE rooms SET {} WHERE id=%s RETURNING *").format(sql.SQL(", ").join(assignments))
+        return room_json(conn.execute(query, [*changes.values(), room_id]).fetchone())
 
 
 @router.delete("/api/v1/rooms/{room_id}")
 def retire_room(room_id: str, identity: Identity = Depends(current_identity)):
     require_admin(identity)
     with db.connection() as conn:
-        get_room(conn, room_id, lock=True)
+        row = get_room(conn, room_id, lock=True)
+        if row["retired"]:
+            return room_json(row)
         row = conn.execute("UPDATE rooms SET active=false,retired=true WHERE id=%s RETURNING *", (room_id,)).fetchone()
         conn.execute("UPDATE seats SET active=false,retired=true WHERE room_id=%s", (room_id,))
         return room_json(row)
@@ -117,6 +181,10 @@ def list_seats(room_id: str, identity: Identity = Depends(current_identity)):
         check_room_access(room, identity)
         query = "SELECT * FROM seats WHERE room_id=%s"
         if not identity.can_read_all:
+            department = room["department_id"]
+            own_scope = department is None or department.upper() == (identity.department_id or "").upper()
+            if "seat:reserve" not in identity.permissions or not room["seat_reservable"] or not own_scope:
+                return {"items": []}
             query += " AND active AND NOT retired"
         rows = conn.execute(query + " ORDER BY number,id", (room_id,)).fetchall()
         return {"items": [seat_json(row) for row in rows]}
@@ -125,26 +193,33 @@ def list_seats(room_id: str, identity: Identity = Depends(current_identity)):
 @router.post("/api/v1/rooms/{room_id}/seats", status_code=201)
 def create_seat(room_id: str, body: SeatCreate, identity: Identity = Depends(current_identity)):
     require_admin(identity)
-    with db.connection() as conn:
-        room = get_room(conn, room_id, lock=True)
-        ensure_not_retired(room, "room")
-        row = conn.execute("""INSERT INTO seats(id,room_id,number,has_socket,active)
-            VALUES (%s,%s,%s,%s,%s) RETURNING *""", (str(uuid4()), room_id, body.number, body.hasSocket, body.active)).fetchone()
-        return seat_json(row)
+    try:
+        with db.connection() as conn:
+            room = get_room(conn, room_id, lock=True)
+            ensure_not_retired(room, "room")
+            row = conn.execute("""INSERT INTO seats(id,room_id,number,socket_type,active)
+                VALUES (%s,%s,%s,%s,%s) RETURNING *""",
+                (str(uuid4()), room_id, body.number, body.socketType, body.active)).fetchone()
+            return seat_json(row)
+    except UniqueViolation as exc:
+        raise Problem(409, "SEAT_NUMBER_TAKEN", "座位编号已存在") from exc
 
 
 @router.patch("/api/v1/seats/{seat_id}")
 def update_seat(seat_id: str, body: SeatPatch, identity: Identity = Depends(current_identity)):
     require_admin(identity)
-    with db.connection() as conn:
-        room, row = locked_seat(conn, seat_id)
-        ensure_not_retired(room, "room")
-        ensure_not_retired(row, "seat")
-        fields = seat_json(row)
-        fields.update(body.model_dump(exclude_unset=True))
-        row = conn.execute("UPDATE seats SET number=%s,has_socket=%s,active=%s WHERE id=%s RETURNING *",
-                           (fields["number"], fields["hasSocket"], fields["active"], seat_id)).fetchone()
-        return seat_json(row)
+    try:
+        with db.connection() as conn:
+            room, row = locked_seat(conn, seat_id)
+            ensure_not_retired(room, "room")
+            ensure_not_retired(row, "seat")
+            fields = seat_json(row)
+            fields.update(body.model_dump(exclude_unset=True))
+            row = conn.execute("UPDATE seats SET number=%s,socket_type=%s,active=%s WHERE id=%s RETURNING *",
+                (fields["number"], fields["socketType"], fields["active"], seat_id)).fetchone()
+            return seat_json(row)
+    except UniqueViolation as exc:
+        raise Problem(409, "SEAT_NUMBER_TAKEN", "座位编号已存在") from exc
 
 
 @router.delete("/api/v1/seats/{seat_id}")
@@ -156,21 +231,25 @@ def retire_seat(seat_id: str, identity: Identity = Depends(current_identity)):
         return seat_json(row)
 
 
-@router.get("/internal/v1/rooms", dependencies=[Depends(require_m1)])
+def require_room_reader(request: Request):
+    require_service_caller(request, "D", ("M1", "M2", "M3"))
+
+
+@router.get("/internal/v1/rooms", dependencies=[Depends(require_room_reader)])
 def internal_list_rooms():
     with db.connection() as conn:
         # One statement gives a consistent snapshot of room/seat state.
         rows = conn.execute("""SELECT r.*, COALESCE((SELECT jsonb_agg(to_jsonb(s) ORDER BY s.number,s.id)
             FROM seats s WHERE s.room_id=r.id), '[]'::jsonb) AS seats
-            FROM rooms r ORDER BY r.name,r.id""").fetchall()
+            FROM rooms r ORDER BY r.building,r.code""").fetchall()
         return {"items": [{**room_json(row), "seats": [seat_json(s) for s in row["seats"]]} for row in rows]}
 
 
-@router.get("/internal/v1/rooms/{room_id}", dependencies=[Depends(require_m1)])
+@router.get("/internal/v1/rooms/{room_id}", dependencies=[Depends(require_room_reader)])
 def internal_read_room(room_id: str):
     with db.connection() as conn:
         row = conn.execute("""SELECT r.*, COALESCE((SELECT jsonb_agg(to_jsonb(s) ORDER BY s.number,s.id)
             FROM seats s WHERE s.room_id=r.id), '[]'::jsonb) AS seats FROM rooms r WHERE r.id=%s""", (room_id,)).fetchone()
         if row is None:
-            raise Problem(404, "ROOM_NOT_FOUND", "Room does not exist")
+            raise Problem(404, "ROOM_NOT_FOUND", "房间不存在")
         return {**room_json(row), "seats": [seat_json(s) for s in row["seats"]]}

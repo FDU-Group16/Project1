@@ -43,7 +43,7 @@ class IdentityApiTests(unittest.TestCase):
         self.addCleanup(self.clear)
         self.password = secrets.token_urlsafe(32)
         with auth.db.connection() as conn:
-            conn.execute("INSERT INTO departments(code,name) VALUES ('CS','计算机'),('EE','电子')")
+            conn.execute("INSERT INTO departments(code,name) VALUES ('CS','计算机'),('EE','电子') ON CONFLICT (code) DO NOTHING")
             for role, permission in [("STUDENT", "seat:reserve"), ("OPS_ADMIN", "operations:read"),
                                      ("TECH", "repair:work"), ("DISPATCH", "repair:dispatch")]:
                 conn.execute("INSERT INTO roles(code,name) VALUES (%s,%s)", (role, role))
@@ -63,7 +63,7 @@ class IdentityApiTests(unittest.TestCase):
     @staticmethod
     def clear():
         with auth.db.connection() as conn:
-            conn.execute("TRUNCATE departments, users, roles, login_limits CASCADE")
+            conn.execute("TRUNCATE users, roles, login_limits CASCADE")
 
     def login(self, username="stu-cs-01", password=None):
         return self.client.post("/api/v1/auth/login", json={

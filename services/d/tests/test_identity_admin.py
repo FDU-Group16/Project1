@@ -39,7 +39,7 @@ class IdentityAdminTests(unittest.TestCase):
 
     def clear(self):
         with self.db.connection() as conn:
-            conn.execute("TRUNCATE departments, users, user_roles, roles, role_permissions, sessions, login_limits")
+            conn.execute("TRUNCATE users, user_roles, roles, role_permissions, sessions, login_limits")
 
     def login(self, username, password):
         return self.client.post("/api/v1/auth/login", json={"username": username, "password": password})

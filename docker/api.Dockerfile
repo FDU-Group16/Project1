@@ -13,5 +13,9 @@ RUN uv sync --frozen --no-dev --no-install-project
 COPY services ./services
 COPY scripts/start-api.sh ./start-api.sh
 
+ARG GIT_SHA=unknown
+ARG BUILT_AT
+ARG APP_VERSION=dev
+ENV GIT_SHA="$GIT_SHA" BUILT_AT="$BUILT_AT" APP_VERSION="$APP_VERSION"
 ENV PATH="/workspace/.venv/bin:$PATH"
 CMD ["sh", "/workspace/start-api.sh"]
