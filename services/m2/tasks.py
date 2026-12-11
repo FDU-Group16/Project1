@@ -79,10 +79,10 @@ def enqueue_release(conn, application, now):
     application.m1_sync_state = "RELEASING"
 
 
-def enqueue_notification(conn, application, recipient_id, category, title, body, now):
+def enqueue_notification(conn, application, recipient_id, category, title, body, now, *, link=None):
     key = "m2:" + str(uuid5(NAMESPACE_URL, f"{application.application_id}/{application.version}/{category}/{recipient_id}"))
     payload = dict(eventId=key, recipientId=recipient_id, category=category, title=title, body=body,
-                   link=f"/m2/applications/{application.application_id}", sourceSystem="M2",
+                   link=link or f"/m2/applications/{application.application_id}", sourceSystem="M2",
                    sourceRef=str(application.application_id))
     enqueue(conn, application, "NOTIFICATION", key, payload, now)
 

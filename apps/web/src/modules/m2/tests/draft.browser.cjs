@@ -18,7 +18,7 @@ const localTime = date => new Intl.DateTimeFormat('sv-SE', {
     page.on('request', request => {
       if (new URL(request.url()).pathname.startsWith('/api/')) apiRequests.push(request.url());
     });
-    const response = await page.goto(new URL('/m2/apply', base).href);
+    const response = await page.goto(new URL('/m2/draft', base).href);
     assert.equal(response.status(), 200);
     assert.equal(await page.locator('main h1').innerText(), '准备整室申请');
     await page.reload();
