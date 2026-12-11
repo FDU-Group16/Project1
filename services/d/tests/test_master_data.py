@@ -5,9 +5,11 @@ import os
 from pathlib import Path
 import unittest
 from unittest.mock import patch
+from uuid import uuid4
 
 from fastapi.testclient import TestClient
 from services.d.main import app
+from services.d.dependencies import Identity, current_identity
 from services.d.master_data import db
 from services.d.seed import seed
 
@@ -38,8 +40,16 @@ class MasterDataTests(unittest.TestCase):
                 conn.execute("DELETE FROM rooms WHERE id=%s", (room_id,))
         self.environment.stop()
 
+    def room_body(self, **changes):
+        return {
+            "code": f"T-{uuid4().hex[:10].upper()}", "name": "D02 test room",
+            "building": "D02 test", "floor": 1, "roomType": "STUDY_ROOM", "capacity": 30,
+            "seatReservable": True, "roomReservable": False, "departmentId": None,
+            "openHour": 8, "closeHour": 22, "weekdays": list(range(7)), **changes,
+        }
+
     def room(self, **changes):
-        data = {"name": "D02 test room", "departmentId": None, "openHour": 8, "closeHour": 22, "weekdays": list(range(7)), **changes}
+        data = self.room_body(**changes)
         response = self.client.post("/api/v1/rooms", headers=ADMIN, json=data)
         self.assertEqual(response.status_code, 201, response.text)
         room = response.json()
@@ -53,11 +63,11 @@ class MasterDataTests(unittest.TestCase):
 
     def test_create_update_stable_ids_and_real_persistence(self):
         room = self.room(departmentId="cs")
-        seat = self.seat(room, hasSocket=True)
+        seat = self.seat(room, socketType="FIXED")
         result = self.client.patch(f'/api/v1/rooms/{room["id"]}', headers=ADMIN, json={"name": "Renamed", "departmentId": None}).json()
         self.assertEqual(result["id"], room["id"])
         self.assertEqual(result["name"], "Renamed")
-        result = self.client.patch(f'/api/v1/seats/{seat["id"]}', headers=ADMIN, json={"number": "02", "hasSocket": False}).json()
+        result = self.client.patch(f'/api/v1/seats/{seat["id"]}', headers=ADMIN, json={"number": "02", "socketType": "NONE"}).json()
         self.assertEqual(result["id"], seat["id"])
         self.assertEqual(result["roomId"], room["id"])
         self.assertFalse(result["hasSocket"])
@@ -68,7 +78,7 @@ class MasterDataTests(unittest.TestCase):
         internal = self.client.get(f'/internal/v1/rooms/{room["id"]}', headers=self.service).json()
         self.assertEqual(internal["seats"][0]["id"], seat["id"])
 
-    def test_department_filter_and_direct_access_cannot_bypass(self):
+    def test_D_02_05_AC1_department_filter(self):
         public, cs, ee = self.room(), self.room(departmentId="cs"), self.room(departmentId="ee")
         self.seat(cs)
         visible = {r["id"] for r in self.client.get("/api/v1/rooms", headers=CS).json()["items"]}
@@ -81,7 +91,7 @@ class MasterDataTests(unittest.TestCase):
     def test_mutation_permissions_and_unknown_token(self):
         room = self.room()
         seat = self.seat(room)
-        requests = [("post", "/api/v1/rooms", {"name": "Forbidden", "openHour": 8, "closeHour": 22, "weekdays": [0]}),
+        requests = [("post", "/api/v1/rooms", self.room_body()),
                     ("patch", f'/api/v1/rooms/{room["id"]}', {"name": "Forbidden"}),
                     ("delete", f'/api/v1/rooms/{room["id"]}', None),
                     ("post", f'/api/v1/rooms/{room["id"]}/seats', {"number": "02"}),
@@ -95,7 +105,7 @@ class MasterDataTests(unittest.TestCase):
         self.assertEqual(self.client.get("/api/v1/rooms", headers={"Authorization": "Bearer unknown"}).status_code, 401)
 
     def test_validation_hours_weekdays_unknown_fields_and_partial_patch(self):
-        good = {"name": "Invalid fixture", "openHour": 8, "closeHour": 22, "weekdays": [0]}
+        good = self.room_body()
         for invalid in [{"name": " "}, {"openHour": 24}, {"openHour": True}, {"closeHour": 8},
                         {"weekdays": []}, {"weekdays": [0, 0]}, {"weekdays": [7]}, {"id": "chosen"},
                         {"departmentId": " "}, {"active": "false"}]:
@@ -163,12 +173,18 @@ class MasterDataTests(unittest.TestCase):
         all_internal = self.client.get('/internal/v1/rooms', headers=self.service).json()["items"]
         self.assertIn(room["id"], {r["id"] for r in all_internal})
 
-    def test_internal_service_auth_is_separate(self):
+    def test_D_02_06_three_callers_use_their_own_tokens(self):
         room = self.room()
         for headers in [ADMIN, CS, {}, {"Authorization": "Bearer wrong"}]:
             self.assertEqual(self.client.get('/internal/v1/rooms', headers=headers).status_code, 401)
-        self.assertEqual(self.client.get(f'/internal/v1/rooms/{room["id"]}', headers=self.service).status_code, 200)
-        with patch.dict(os.environ, {"D_M1_TOKEN": ""}):
+        for caller in ("M1", "M2", "M3"):
+            with patch.dict(os.environ, {f"D_{caller}_TOKEN": f"test-{caller}"}):
+                headers = {"Authorization": f"Bearer test-{caller}"}
+                self.assertEqual(self.client.get("/internal/v1/rooms", headers=headers).status_code, 200)
+                detail = self.client.get(f'/internal/v1/rooms/{room["id"]}', headers=headers)
+                self.assertEqual(detail.status_code, 200)
+                self.assertEqual(detail.json()["code"], room["code"])
+        with patch.dict(os.environ, {"D_M1_TOKEN": "", "D_M2_TOKEN": "", "D_M3_TOKEN": ""}):
             self.assertEqual(self.client.get('/internal/v1/rooms', headers=self.service).status_code, 503)
         self.assertEqual(self.client.get('/internal/v1/rooms/unknown', headers=self.service).status_code, 404)
 
@@ -177,8 +193,52 @@ class MasterDataTests(unittest.TestCase):
         seed()
         seed()
         with db.connection() as conn:
-            self.assertEqual(conn.execute("SELECT count(*) AS n FROM rooms WHERE id LIKE 'demo-room-%'").fetchone()["n"], 3)
-            self.assertEqual(conn.execute("SELECT count(*) AS n FROM seats WHERE room_id LIKE 'demo-room-%'").fetchone()["n"], 18)
+            self.assertEqual(conn.execute("SELECT count(*) AS n FROM rooms WHERE code IN ('H3-101','H3-205','H2-301','LIB-4F','H6-110','H2-302')").fetchone()["n"], 6)
+            self.assertEqual(conn.execute("SELECT count(*) AS n FROM seats JOIN rooms ON rooms.id=seats.room_id WHERE rooms.code IN ('H3-101','H3-205','H2-301','LIB-4F','H6-110','H2-302')").fetchone()["n"], 166)
+
+    def test_D_02_01_AC1_code_is_unique_even_after_retirement(self):
+        room = self.room()
+        self.client.delete(f'/api/v1/rooms/{room["id"]}', headers=ADMIN)
+        response = self.client.post("/api/v1/rooms", headers=ADMIN, json=self.room_body(code=room["code"]))
+        self.assertEqual(response.status_code, 409)
+        self.assertEqual(response.json()["code"], "ROOM_CODE_TAKEN")
+        response = self.client.patch(f'/api/v1/rooms/{room["id"]}', headers=ADMIN, json={"code": "CHANGED"})
+        self.assertEqual(response.status_code, 422)
+
+    def test_D_02_01_AC2_invalid_open_hours(self):
+        response = self.client.post("/api/v1/rooms", headers=ADMIN, json=self.room_body(openHour=8, closeHour=8))
+        self.assertEqual(response.status_code, 422)
+
+    def test_D_02_01_AC3_without_manage_permission_cannot_create(self):
+        response = self.client.post("/api/v1/rooms", headers=CS, json=self.room_body())
+        self.assertEqual(response.status_code, 403)
+
+    def test_D_02_05_AC2_direct_lookup_blocks_other_departments(self):
+        room = self.room(departmentId="CS")
+        response = self.client.get(f'/api/v1/rooms/{room["id"]}', headers=EE)
+        self.assertEqual(response.status_code, 403)
+        self.assertEqual(response.json()["code"], "ROOM_FORBIDDEN")
+
+    def test_D_02_05_AC3_teacher_room_scope_and_query_filters(self):
+        filters = {"building": "B-" + uuid4().hex[:8], "roomType": "CLASSROOM",
+                   "roomReservable": True, "capacity": 50, "facilities": ["PROJECTOR"]}
+        public = self.room(**filters)
+        own = self.room(**filters, departmentId="CS")
+        self.room(**filters, departmentId="EE")
+        self.room(**filters, active=False)
+        app.dependency_overrides[current_identity] = lambda: Identity(
+            "teacher", "CS", frozenset({"application:create"})
+        )
+        try:
+            response = self.client.get("/api/v1/rooms", params={
+                "building": filters["building"], "roomType": "CLASSROOM", "seatReservable": True,
+                "roomReservable": True, "minCapacity": 45, "facility": "PROJECTOR",
+            })
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual({room["id"] for room in response.json()["items"]}, {public["id"], own["id"]})
+            self.assertEqual(self.client.get(f'/api/v1/rooms/{own["id"]}/seats').json(), {"items": []})
+        finally:
+            app.dependency_overrides.clear()
 
 
 if __name__ == "__main__":

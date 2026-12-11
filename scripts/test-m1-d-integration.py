@@ -61,14 +61,15 @@ def run():
             assert response.status_code == expected, (method, path, response.status_code, response.text)
             return response.json()
 
-        room_body = {'name': 'HTTP integration ' + uuid4().hex[:8], 'departmentId': None,
+        room_body = {'code': 'HTTP-' + uuid4().hex[:8].upper(), 'building': 'Test', 'floor': 1,
+                     'roomType': 'STUDY_ROOM', 'capacity': 40, 'seatReservable': True, 'roomReservable': False, 'name': 'HTTP integration ' + uuid4().hex[:8], 'departmentId': None,
                      'openHour': 0, 'closeHour': 24, 'weekdays': list(range(7)), 'active': True}
         room = request('d', 'POST', '/api/v1/rooms', 'dev-room-admin', expected=201, json=room_body)
         room_id = room['id']
         seat = request('d', 'POST', f'/api/v1/rooms/{room_id}/seats', 'dev-room-admin', expected=201,
-                       json={'number': 'HTTP-01', 'hasSocket': True, 'active': True})
+                       json={'number': 'HTTP-01', 'socketType': 'FIXED', 'active': True})
         private = request('d', 'POST', '/api/v1/rooms', 'dev-room-admin', expected=201,
-                          json={**room_body, 'departmentId': 'ee'})
+                          json={**room_body, 'code': room_body['code'] + '-EE', 'departmentId': 'ee'})
         request('d', 'GET', '/api/v1/rooms/' + private['id'], expected=403)
         assert private['id'] not in [r['id'] for r in request('d', 'GET', '/api/v1/rooms')['items']]
         start = (datetime.now(timezone.utc) + timedelta(days=1)).replace(hour=2, minute=0, second=0, microsecond=0)

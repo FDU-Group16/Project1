@@ -247,13 +247,14 @@ def run():
             technicians = request("m3", "GET", "/api/m3/v1/technicians", "dev-repair-admin")["items"]
             assert "dev-technician-1" in {person["id"] for person in technicians}
 
-            room_body = {"name": "M3 real HTTP " + uuid4().hex[:8], "departmentId": None,
+            room_body = {"code": "M3-" + uuid4().hex[:8].upper(), "building": "Test", "floor": 1,
+                         "roomType": "STUDY_ROOM", "capacity": 40, "seatReservable": True, "roomReservable": False, "name": "M3 real HTTP " + uuid4().hex[:8], "departmentId": None,
                          "openHour": 0, "closeHour": 24, "weekdays": list(range(7)), "active": True}
             room = request("d", "POST", "/api/v1/rooms", "dev-room-admin", expected=201, json=room_body)
             seats = [request("d", "POST", f"/api/v1/rooms/{room['id']}/seats", "dev-room-admin", expected=201,
-                             json={"number": f"M3-{number:02}", "hasSocket": True, "active": True}) for number in range(1, 4)]
+                             json={"number": f"M3-{number:02}", "socketType": "FIXED", "active": True}) for number in range(1, 4)]
             private = request("d", "POST", "/api/v1/rooms", "dev-room-admin", expected=201,
-                              json={**room_body, "name": room_body["name"] + " private", "departmentId": "ee"})
+                              json={**room_body, "code": room_body["code"] + "-EE", "name": room_body["name"] + " private", "departmentId": "ee"})
             visible = request("m3", "GET", "/api/m3/v1/rooms")["items"]
             assert room["id"] in {item["id"] for item in visible}
             assert private["id"] not in {item["id"] for item in visible}
