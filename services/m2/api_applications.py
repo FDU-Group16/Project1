@@ -1,4 +1,58 @@
-"""Application routes owned by M2-A."""
-from fastapi import APIRouter
+"""Applicant HTTP entry points, mounted at /api/m2/v1."""
+from uuid import UUID
+from fastapi import APIRouter, Depends, Header, Query, Request
+from fastapi.responses import JSONResponse
+from services.platform import Problem
+from services.m2.application_service import ApplicationInput, WithdrawInput, eligible, require
 
 router = APIRouter()
+
+
+def service(request: Request):
+    instance = getattr(request.app.state, "applications", None)
+    if instance is None:
+        raise Problem(503, "DEPENDENCY_UNAVAILABLE", "M2 服务尚未配置")
+    return instance
+
+
+def identity(authorization: str | None = Header(default=None), apps=Depends(service)):
+    return apps.clients.identity(authorization)
+
+
+@router.get("/rooms")
+def rooms(minCapacity: int = Query(1, ge=1), building: str | None = None, facility: str | None = None,
+          authorization: str | None = Header(default=None), user=Depends(identity), apps=Depends(service)):
+    require(user, "application:create")
+    return {"items":[r.model_dump() for r in apps.clients.rooms(authorization) if eligible(r, user)
+                     and r.capacity >= minCapacity and (not building or r.building == building)
+                     and (not facility or facility in r.facilities)]}
+
+
+@router.post("/applications")
+def submit(data: ApplicationInput, key: str = Header(alias="Idempotency-Key", min_length=1, max_length=200),
+           user=Depends(identity), apps=Depends(service)):
+    if not key.strip():
+        raise Problem(422, "VALIDATION_FAILED", "请提供有效的 Idempotency-Key")
+    status, body = apps.submit(user, data, key)
+    return JSONResponse(body, status_code=status, media_type="application/problem+json" if status >= 400 else "application/json")
+
+
+@router.get("/applications")
+def my_applications(status: str = "", offset: int = Query(0, ge=0), limit: int = Query(20, ge=1, le=100),
+                    user=Depends(identity), apps=Depends(service)):
+    return apps.mine(user, status, offset, limit)
+
+
+@router.get("/applications/{id}")
+def detail(id: UUID, user=Depends(identity), apps=Depends(service)):
+    return apps.detail(user, id)
+
+
+@router.post("/applications/{id}/withdraw")
+def withdraw(id: UUID, data: WithdrawInput, user=Depends(identity), apps=Depends(service)):
+    return apps.withdraw(user, id, data)
+
+
+@router.post("/applications/{id}/retry-sync", status_code=202)
+def retry_sync(id: UUID, user=Depends(identity), apps=Depends(service)):
+    return apps.retry(user, id)

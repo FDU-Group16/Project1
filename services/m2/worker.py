@@ -5,27 +5,31 @@ import time
 
 from services.platform import utcnow
 from services.m2 import approvals
+from services.m2.runtime import configured
+from services.m2.delivery import drain
 
 
-def retry_submitting(now):
-    """M2A-2 handles pending ACTIVE receipts."""
+def retry_submitting(service):
+    drain(service, active=True)
 
 
-def dispatch_outbox(now):
-    """M2A-2 delivers due outbox rows."""
+def dispatch_outbox(service):
+    drain(service, active=False)
 
 
 def main():
     interval = int(os.getenv("M2_WORKER_INTERVAL_SECONDS", "60"))
     if interval < 1:
         raise ValueError("M2_WORKER_INTERVAL_SECONDS must be positive")
-    while True:
-        for job in (retry_submitting, dispatch_outbox, approvals.expire_due_tasks):
-            try:
-                job(utcnow())
-            except Exception as error:
-                logging.error("M2 worker %s failed (%s)", job.__name__, type(error).__name__)
-        time.sleep(interval)
+    with configured() as service:
+        while True:
+            for job, argument in ((retry_submitting, service), (dispatch_outbox, service),
+                                  (approvals.expire_due_tasks, utcnow())):
+                try:
+                    job(argument)
+                except Exception as error:
+                    logging.error("M2 worker %s failed (%s)", job.__name__, type(error).__name__)
+            time.sleep(interval)
 
 
 if __name__ == "__main__":

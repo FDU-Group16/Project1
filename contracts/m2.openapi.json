@@ -501,7 +501,20 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Application"
+                  "type": "object",
+                  "required": [
+                    "id",
+                    "m1Sync"
+                  ],
+                  "properties": {
+                    "id": {
+                      "type": "string",
+                      "format": "uuid"
+                    },
+                    "m1Sync": {
+                      "const": "RELEASING"
+                    }
+                  }
                 }
               }
             }
