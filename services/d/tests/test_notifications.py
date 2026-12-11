@@ -1,6 +1,6 @@
 """D-03 通知的真实 PostgreSQL 行为测试（需求 D-03-01～D-03-03）。
 
-- 身份由本文件内的小型 HTTP 夹具提供（不使用开发身份替身）；
+- 存在 D-01 正式迁移时用其种子逻辑创建收件人；站内信身份响应由本文件的 HTTP 夹具提供；
 - 邮件由本文件内的最小 SMTP 接收器收取，断言收件人、主题与正文；
 - 需要 TEST_D_DATABASE_URL 指向隔离的测试数据库。
 """
@@ -13,8 +13,10 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
 from pathlib import Path
+import secrets
 import socket
 import socketserver
+import string
 import threading
 import unittest
 from unittest.mock import patch
@@ -106,16 +108,19 @@ def closed_port() -> int:
 class NotificationTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.environment = patch.dict(os.environ, {"D_DATABASE_URL": os.environ["TEST_D_DATABASE_URL"], "APP_ENV": "test",
-                                                  **SERVICE_TOKENS})
-        cls.environment.start()
+        cls.enterClassContext(patch.dict(os.environ, {"D_DATABASE_URL": os.environ["TEST_D_DATABASE_URL"],
+                                                       "APP_ENV": "test", **SERVICE_TOKENS}))
         os.environ.pop("D_USE_DEV_IDENTITY", None)
         db.migrate(MIGRATIONS)
         with db.connection() as conn:
-            cls.temporary_users = conn.execute("SELECT to_regclass('users') AS t").fetchone()["t"] is None
-            if cls.temporary_users:
-                # D-01（003_identity.sql）合并前的临时测试表，只含 D-03 用到的列；D-01 合并后自动使用正式表。
+            cls.formal_users = (MIGRATIONS / "003_identity.sql").is_file()
+            if cls.formal_users:
+                cls.department = "D" + "".join(secrets.choice(string.ascii_uppercase) for _ in range(9))
+                conn.execute("INSERT INTO departments (code, name) VALUES (%s, '通知联测')", (cls.department,))
+            else:
+                # develop 合入 D-01 之前的独立回归。正式迁移存在时，必须使用正式用户表。
                 conn.execute("CREATE TABLE users (id text PRIMARY KEY, email text, status text NOT NULL)")
+        cls.addClassCleanup(cls.clean_identity_fixture)
         cls.identity_server = ThreadingHTTPServer(("127.0.0.1", 0), IdentityHandler)
         threading.Thread(target=cls.identity_server.serve_forever, daemon=True).start()
         os.environ["D_IDENTITY_URL"] = f"http://127.0.0.1:{cls.identity_server.server_port}"
@@ -132,16 +137,19 @@ class NotificationTests(unittest.TestCase):
         cls.identity_server.server_close()
         cls.smtp.shutdown()
         cls.smtp.server_close()
-        if cls.temporary_users:
-            with db.connection() as conn:
+
+    @classmethod
+    def clean_identity_fixture(cls):
+        with db.connection() as conn:
+            if cls.formal_users:
+                conn.execute("DELETE FROM departments WHERE code = %s", (cls.department,))
+            else:
                 conn.execute("DROP TABLE users")
-        cls.environment.stop()
 
     def setUp(self):
-        if not self.temporary_users:
-            self.fail("D-01 的正式 users 表已存在：请把 make_user 改为使用 D-01 的种子或接口，再运行本测试")
         suffix = uuid.uuid4().hex[:10]
         self.users = []
+        self.addCleanup(self.clean_recipients)
         self.user_a = self.make_user(f"d03-a-{suffix}", f"a-{suffix}@example.edu")
         self.user_b = self.make_user(f"d03-b-{suffix}", f"b-{suffix}@example.edu")
         self.disabled = self.make_user(f"d03-c-{suffix}", f"c-{suffix}@example.edu", status="DISABLED")
@@ -152,20 +160,31 @@ class NotificationTests(unittest.TestCase):
         }
         self.token_a, self.token_b = f"user-a-{suffix}", f"user-b-{suffix}"
         self.smtp.messages.clear()
-        self.smtp_env = patch.dict(os.environ, {"D_SMTP_HOST": "127.0.0.1", "D_SMTP_PORT": str(self.smtp.server_address[1])})
-        self.smtp_env.start()
+        self.enterContext(patch.dict(os.environ, {"D_SMTP_HOST": "127.0.0.1", "D_SMTP_PORT": str(self.smtp.server_address[1])}))
 
-    def tearDown(self):
-        self.smtp_env.stop()
+    def clean_recipients(self):
         with db.connection() as conn:
             ids = conn.execute("SELECT id FROM notifications WHERE recipient_id = ANY(%s)", (self.users,)).fetchall()
             conn.execute("DELETE FROM notification_deliveries WHERE notification_id = ANY(%s)", ([r["id"] for r in ids],))
             conn.execute("DELETE FROM notifications WHERE recipient_id = ANY(%s)", (self.users,))
             conn.execute("DELETE FROM users WHERE id = ANY(%s)", (self.users,))
 
-    def make_user(self, user_id: str, mail: str | None, status: str = "ACTIVE") -> str:
+    def make_user(self, username: str, mail: str | None, status: str = "ACTIVE") -> str:
         with db.connection() as conn:
-            conn.execute("INSERT INTO users (id, email, status) VALUES (%s, %s, %s)", (user_id, mail, status))
+            if self.formal_users:
+                # 与 D-01 demo 种子走同一账号创建逻辑。仅修改本用例创建的收件人。
+                from services.d.identity.seed import _create_account
+
+                _create_account(conn, (username, "通知测试", "STUDENT", self.department, ()), secrets.token_urlsafe(24))
+                row = conn.execute(
+                    "UPDATE users SET email = %s, status = %s WHERE username = %s AND department_id = %s RETURNING id",
+                    (mail, status, username, self.department),
+                ).fetchone()
+                self.assertIsNotNone(row, "D-01 未在本用例的院系创建该用户")
+                user_id = row["id"]
+            else:
+                user_id = username
+                conn.execute("INSERT INTO users (id, email, status) VALUES (%s, %s, %s)", (user_id, mail, status))
         self.users.append(user_id)
         return user_id
 
@@ -221,9 +240,13 @@ class NotificationTests(unittest.TestCase):
 
     def test_D_03_01_AC3_disabled_or_unknown_recipient_is_422(self):
         for recipient in (self.disabled, "no-such-user"):
-            response = self.send(self.payload(recipientId=recipient))
+            data = self.payload(recipientId=recipient)
+            response = self.send(data)
             self.assertEqual(response.status_code, 422, recipient)
             self.assertEqual(response.json()["code"], "RECIPIENT_INVALID")
+            with db.connection() as conn:
+                stored = conn.execute("SELECT id FROM notifications WHERE event_id = %s", (data["eventId"],)).fetchone()
+                self.assertIsNone(stored)
 
     def test_D_03_01_AC4_user_token_or_missing_token_is_401(self):
         for token in (self.token_a, None, "not-a-service-token"):
@@ -333,9 +356,13 @@ class NotificationTests(unittest.TestCase):
         self.assertEqual(len(self.mails_to(self.user_a)), 1)
 
     def test_D_03_03_R1_recipient_without_email_is_skipped(self):
-        notification = self.send(self.payload(recipientId=self.no_email)).json()["notificationId"]
+        response = self.send(self.payload(recipientId=self.no_email))
+        self.assertEqual(response.status_code, 202)
+        notification = response.json()["notificationId"]
         self.assertEqual(worker.deliver_due_emails(now=self.later())["skipped"], 1)
-        self.assertEqual(self.deliveries(notification)["EMAIL"]["status"], "SKIPPED")
+        channels = self.deliveries(notification)
+        self.assertEqual((channels["IN_APP"]["status"], channels["EMAIL"]["status"]), ("SENT", "SKIPPED"))
+        self.assertEqual(self.smtp.messages, [])
 
 
 if __name__ == "__main__":
