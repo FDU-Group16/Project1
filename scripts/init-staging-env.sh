@@ -104,11 +104,20 @@ if any(comparable(token) != comparable(canonical) for token in tokens):
 for key in ("D_M1_TOKEN", *aliases):
     if not values.get(key) or values[key] in (reference, f'"{reference}"'):
         set_value(key, canonical)
-for key in ("D_M2_TOKEN", "D_M3_TOKEN", "M1_M2_TOKEN", "D_DEMO_PASSWORD", "D_BOOTSTRAP_ADMIN_PASSWORD"):
+for key in ("D_M2_TOKEN", "D_M3_TOKEN", "M1_M2_TOKEN", "M3_M1_TOKEN", "M1_CHECKIN_SECRET",
+            "D_DEMO_PASSWORD", "D_BOOTSTRAP_ADMIN_PASSWORD"):
     fill(key, secrets.token_hex(32))
 fill("D_BASE_URL", "http://d-api:3104")
 fill("M1_BASE_URL", "http://m1-api:3101")
-fill("M2_DATABASE_URL", f"postgresql+psycopg://campus_m2:{secrets.token_hex(32)}@postgres:5432/campus")
+for service in ("d", "m1", "m2", "m3"):
+    driver = "postgresql+psycopg" if service == "m2" else "postgresql"
+    fill(f"{service.upper()}_DATABASE_URL", f"{driver}://campus_{service}:{secrets.token_hex(32)}@postgres:5432/campus")
+# M2's Alembic environment issues CREATE SCHEMA IF NOT EXISTS on every run.
+# Keep the required database CREATE privilege out of the API/worker login.
+if re.match(r"postgresql\+psycopg://campus_m2:.+@postgres:5432/campus(?:$|\?)",
+            values["M2_DATABASE_URL"].strip("'\"")):
+    fill("M2_MIGRATION_DATABASE_URL",
+         f"postgresql+psycopg://campus_m2_migrator:{secrets.token_hex(32)}@postgres:5432/campus")
 fill("D_SMTP_HOST", "mailpit")
 fill("D_SMTP_PORT", "1025")
 fill("D_MAIL_FROM", "campus@example.invalid")

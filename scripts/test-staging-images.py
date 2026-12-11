@@ -112,18 +112,35 @@ if program == "docker":
         entry["test_accounts"] = os.environ.get("D_TEST_ACCOUNTS_ENABLED")
         if args[-4:] == ["pull", "--policy", "missing", "mailpit"]:
             finish(1 if state.get("mailpit_unavailable") else 0)
+        if args[-2:] == ["config", "--services"]:
+            finish(output="postgres\nd-api\nm1-api\nm2-api\nm3-api\nd-worker\nm2-worker\nmailpit\nweb")
+        if "ps" in args and "--format" in args:
+            finish(output="unhealthy" if state.get("failed_worker") == args[-1] else "healthy")
+        if args[-1].endswith("/provision-service-databases.py"):
+            sys.stdin.read()
+            finish()
+        if "config" in args and "--environment" in args:
+            finish(output=Path(args[args.index("--env-file") + 1]).read_text())
+        if "run" in args and "-m" in args:
+            module = args[args.index("-m") + 1]
+            finish(1 if state.get("failed_module") == module else 0)
         if "exec" in args and "d-api" in args:
             passed = subprocess.run(args[args.index("d-api") + 1:],
                                     env=state["running_environment"]).returncode
             finish(passed)
         if "port" in args:
-            finish(output="127.0.0.1:80")
+            finish(output="127.0.0.1:" + args[-1])
         finish()
     if args[:1] == ["info"]:
         finish()
     finish(99, "unexpected Docker operation: " + repr(args))
 
 if program == "curl":
+    if any(arg.endswith("/version") for arg in args):
+        url = next(arg for arg in args if arg.endswith("/version"))
+        port = url.split(":")[-1].split("/")[0]
+        sha = state.get("version_by_port", {}).get(port, state["head"])
+        finish(output=json.dumps({"gitSha": sha, "version": state.get("api_version", "dev")}))
     finish()
 
 if program == "git":
@@ -171,7 +188,7 @@ class StagingImagesTest(unittest.TestCase):
                           self.home / ".ssh", self.tmp):
             directory.mkdir(parents=True)
         for name in ("publish-staging-postgres.sh", "pull-staging-images.sh", "build-dev-images.sh",
-                     "deploy-staging-upload.sh", "init-staging-env.sh", "activate-staging.sh"):
+                     "deploy-staging-upload.sh", "deploy-rollback-images.sh", "init-staging-env.sh", "activate-staging.sh"):
             source = ROOT / "scripts" / name
             if source.exists():
                 shutil.copyfile(source, self.repo / "scripts" / name)
@@ -565,6 +582,102 @@ class StagingImagesTest(unittest.TestCase):
                 self.assertFalse(any("up" in args or "down" in args for args in calls))
                 self.assertEqual((root / "current").resolve(), previous.resolve())
                 self.assertFalse((root / ".current-next").exists())
+
+    def prepare_activation(self, environment):
+        self.env["DEPLOY_ENVIRONMENT"] = environment
+        self.assert_success(self.run_script("init-staging-env.sh"))
+        root = self.home / f"campus-resource-{environment}"
+        current = root / "current"
+        for sha in (SHA, "b" * 40):
+            release = root / "releases" / sha
+            release.mkdir(exist_ok=True)
+            shutil.copyfile(ROOT / "compose.staging.yaml", release / "compose.staging.yaml")
+            for name in ("scripts", "docker"):
+                if not (release / name).exists():
+                    (release / name).symlink_to(ROOT / name)
+        if not current.exists():
+            current.symlink_to(root / "releases" / ("b" * 40))
+        self.state["running_environment"] = {"APP_ENV": "production", "D_TEST_ACCOUNTS_ENABLED": "0"}
+        self.state["calls"] = []
+        self.save_state()
+        return root
+
+    def test_E_07_AC1_migrations_and_seed_before_application_switch(self):
+        expected = [f"services.{name}.migrate" for name in ("d", "m1", "m2", "m3")]
+        for environment, profile in (("staging", "demo"), ("production", "prod")):
+            with self.subTest(environment=environment):
+                root = self.prepare_activation(environment)
+                self.assert_success(self.run_script("activate-staging.sh", SHA))
+                commands = [call["args"] for call in self.docker_calls("compose")]
+                work = [args for args in commands if "run" in args and "-m" in args]
+                self.assertEqual([args[args.index("-m") + 1] for args in work], expected + ["services.d.seed"])
+                self.assertEqual(work[-1][-2:], ["--profile", profile])
+                switch = next(args for args in commands if "up" in args and "--remove-orphans" in args)
+                self.assertLess(commands.index(work[-1]), commands.index(switch))
+                self.assertEqual((root / "current").resolve().name, SHA)
+
+    def test_E_07_AC1_failed_preflight_leaves_previous_application_running(self):
+        root = self.prepare_activation("staging")
+        for module in ("services.d.migrate", "services.m1.migrate", "services.m2.migrate",
+                       "services.m3.migrate", "services.d.seed"):
+            with self.subTest(failed_module=module):
+                self.state.update(failed_module=module, calls=[])
+                self.save_state()
+                result = self.run_script("activate-staging.sh", SHA)
+                self.assertNotEqual(result.returncode, 0)
+                commands = [call["args"] for call in self.docker_calls("compose")]
+                self.assertTrue(any("run" in args and module in args for args in commands))
+                self.assertFalse(any("down" in args or ("up" in args and args[-1] != "postgres")
+                                     for args in commands))
+                self.assertEqual((root / "current").resolve().name, "b" * 40)
+
+    def test_E_06_AC2_one_wrong_service_sha_fails_production_version_check(self):
+        self.prepare_activation("production")
+        self.state["version_by_port"] = {"3103": "b" * 40}
+        self.save_state()
+        self.assertNotEqual(self.run_script("activate-staging.sh", SHA, "--check").returncode, 0)
+        self.state["version_by_port"] = {}
+        self.save_state()
+        self.assert_success(self.run_script("activate-staging.sh", SHA, "--check"))
+
+    def test_E_05_AC3_unhealthy_worker_fails_release_check(self):
+        self.prepare_activation("staging")
+        for worker in ("m2-worker", "d-worker"):
+            with self.subTest(worker=worker):
+                self.state["failed_worker"] = worker
+                self.save_state()
+                self.assertNotEqual(self.run_script("activate-staging.sh", SHA, "--check").returncode, 0)
+
+    def test_E_06_AC2_rollback_requires_a_successful_deployment_and_immutable_images(self):
+        root = self.prepare_activation("production")
+        images = root / "releases" / SHA / "images.env"
+        log = root / "deployments.log"
+        record = f"API_IMAGE={API}\nWEB_IMAGE={WEB}\nPOSTGRES_IMAGE={POSTGRES}\n"
+        previous = (root / "current").resolve()
+        for recorded_sha, manifest in (("b" * 40, record),
+                                       (SHA, record.replace(WEB, "ghcr.io/example/campus-web:latest")),
+                                       (SHA, record.replace("example/campus-api", "elsewhere/api"))):
+            with self.subTest(recorded_sha=recorded_sha, manifest=manifest):
+                log.write_text(f"2026-12-11T01:00:00Z {recorded_sha}\n")
+                images.write_text(manifest)
+                result = self.run_script("deploy-rollback-images.sh", SHA, "v1.0.0", "fixture-user",
+                                         "example/campus", stdin=TOKEN + "\n")
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(self.docker_calls(), [])
+                self.assertEqual((root / "current").resolve(), previous)
+
+        images.write_text(record)
+        self.state.update(api_version="v1.0.0", local=[API, WEB, POSTGRES])
+        self.save_state()
+        result = self.run_script("deploy-rollback-images.sh", SHA, "v1.0.0", "fixture-user",
+                                 "example/campus", stdin=TOKEN + "\n")
+        self.assert_success(result)
+        self.assertEqual((root / "current").resolve().name, SHA)
+        self.assertFalse(any("run" in call["args"] for call in self.docker_calls("compose")))
+        version_urls = {arg for call in self.state["calls"] if call["program"] == "curl"
+                        for arg in call["args"] if arg.endswith("/version")}
+        self.assertEqual(version_urls, {f"http://127.0.0.1:{port}/version"
+                                        for port in (3101, 3102, 3103, 3104)})
 
     def test_upload_failed_remote_pull_does_not_activate(self) -> None:
         self.state["remote_pull_failure"] = True

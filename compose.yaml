@@ -20,6 +20,12 @@ x-m2-environment: &m2-environment
   D_M2_TOKEN: ${D_M2_TOKEN:-}
   M1_M2_TOKEN: ${M1_M2_TOKEN:-}
 
+x-d-mail-environment: &d-mail-environment
+  D_DATABASE_URL: ${D_DATABASE_URL:-}
+  D_SMTP_HOST: ${D_SMTP_HOST:-mailpit}
+  D_SMTP_PORT: ${D_SMTP_PORT:-1025}
+  D_MAIL_FROM: ${D_MAIL_FROM:-campus@example.invalid}
+
 services:
   postgres:
     image: postgres:18-alpine
@@ -125,21 +131,49 @@ services:
   d-api:
     <<: *api
     environment:
+      <<: *d-mail-environment
       APP_MODULE: "services.d.main:app"
       D_M2_TOKEN: ${D_M2_TOKEN:-}
       D_M3_TOKEN: ${D_M3_TOKEN:-}
       D_DEMO_PASSWORD: ${D_DEMO_PASSWORD:-}
       D_BOOTSTRAP_ADMIN_PASSWORD: ${D_BOOTSTRAP_ADMIN_PASSWORD:-}
-      D_SMTP_HOST: ${D_SMTP_HOST:-mailpit}
-      D_SMTP_PORT: ${D_SMTP_PORT:-1025}
-      D_MAIL_FROM: ${D_MAIL_FROM:-campus@example.invalid}
       PORT: "3104"
       APP_ENV: "production"
-      D_DATABASE_URL: ${D_DATABASE_URL:-}
       D_IDENTITY_URL: ${D_IDENTITY_URL:-http://d-api:3104}
       D_M1_TOKEN: ${D_M1_TOKEN:-}
     ports:
       - "3104:3104"
+
+  d-worker:
+    image: ${COMPOSE_PROJECT_NAME}-d-api
+    pull_policy: never
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      mailpit:
+        condition: service_healthy
+    command: ["python", "-m", "services.d.worker"]
+    environment:
+      <<: *d-mail-environment
+      D_PUBLIC_BASE_URL: ${D_PUBLIC_BASE_URL:-}
+      D_WORKER_INTERVAL_SECONDS: ${D_WORKER_INTERVAL_SECONDS:-10}
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - |
+          from pathlib import Path
+          from services.d.worker import db
+          if b"services.d.worker" not in Path("/proc/1/cmdline").read_bytes().split(b"\0"):
+              raise SystemExit(1)
+          with db.connection() as conn:
+              conn.execute("SELECT 1 FROM notification_deliveries LIMIT 0")
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 15s
 
   web:
     depends_on:
