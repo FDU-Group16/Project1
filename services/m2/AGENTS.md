@@ -1,6 +1,8 @@
 # M2 局部协作规则
 
-本文件补充根 AGENTS.md；A 主维护，B 待评审。角色入口为各自 docs/automation/ROLE_A.md 或 ROLE_B.md，缺失时不代写另一角色任务书。
+本文件补充根 AGENTS.md；A 主维护，B 待评审。2026-12-11 起角色入口改为当天任务卡 docs/sprint/2026-12-11/M2-A.md、M2-B.md；原角色任务书与续做记录已归档到 docs/archive/m2/，不再执行。
+
+- 下列条目与根 AGENTS.md 或当天任务卡冲突时（如上传时间窗口、READY_FOR_REVIEW 流程、进度文件），以根 AGENTS.md 和任务卡为准。
 
 - 真实状态读取 STATUS.md、docs/baseline.md、docs/contracts.md、docs/external-contracts.md 和本角色 progress。proposed 不能当成批准或实现。
 - A 维护申请、资源客户端/命令仓储、共同定义与正式装配；B 维护审批、超时、恢复编排与 worker。共同协议仅一份，B不另建 Base/申请主表/数据库工厂。

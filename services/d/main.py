@@ -1,4 +1,4 @@
-"""D ASGI entrypoint: D-02 master data plus health; other D subdomains pending."""
+"""D ASGI entrypoint and subdomain router registration."""
 
 from contextlib import asynccontextmanager
 import logging
@@ -10,8 +10,11 @@ from psycopg.errors import UniqueViolation
 
 from services.common import create_app as create_shell
 from services.platform import install_errors
+from services.d.audit.router import router as audit_router
 from services.d.dependencies import identity_mode
+from services.d.identity.router import router as identity_router
 from services.d.master_data import db, router
+from services.d.notifications.router import router as notifications_router
 from services.d.test_accounts.router import install as install_test_accounts
 
 
@@ -29,6 +32,9 @@ def create_app():
     app.router.lifespan_context = lifespan
     install_errors(app)
     app.include_router(router)
+    app.include_router(identity_router)
+    app.include_router(notifications_router)
+    app.include_router(audit_router)
 
 
     @app.exception_handler(UniqueViolation)

@@ -20,6 +20,25 @@ class Problem(Exception):
         super().__init__(detail)
 
 
+def require_service_caller(request: Request, callee: str, allowed: tuple[str, ...]) -> str:
+    configured_tokens = {
+        caller: token
+        for caller in allowed
+        if (token := os.getenv(f"{callee}_{caller}_TOKEN"))
+    }
+    if not configured_tokens:
+        raise Problem(503, "SERVICE_TOKEN_NOT_CONFIGURED", "服务令牌未配置")
+
+    authorization = request.headers.get("authorization", "").split()
+    if len(authorization) == 2 and authorization[0].lower() == "bearer":
+        supplied_token = authorization[1].encode()
+        for caller, expected_token in configured_tokens.items():
+            if secrets.compare_digest(supplied_token, expected_token.encode()):
+                return caller
+
+    raise Problem(401, "SERVICE_TOKEN_INVALID", "服务令牌无效")
+
+
 def install_errors(app: FastAPI):
     @app.exception_handler(Problem)
     async def problem_handler(request: Request, exc: Problem):
@@ -37,21 +56,6 @@ def install_errors(app: FastAPI):
     @app.exception_handler(psycopg.OperationalError)
     async def database_handler(request: Request, exc: Exception):
         return await problem_handler(request, Problem(503, "DATABASE_UNAVAILABLE", "Database is temporarily unavailable"))
-
-
-def require_service_caller(request: Request, callee: str, allowed: tuple[str, ...]) -> str:
-    """校验服务令牌并返回调用方名称（如 "M2"）。令牌变量名为 <被调用方>_<调用方>_TOKEN，例如 D_M2_TOKEN。"""
-    configured = {caller: os.getenv(f"{callee}_{caller}_TOKEN") for caller in allowed}
-    configured = {caller: token for caller, token in configured.items() if token}
-    if not configured:
-        raise Problem(503, "SERVICE_TOKEN_NOT_CONFIGURED", "Service credentials are not configured")
-    header = request.headers.get("authorization", "")
-    token = header[7:].strip() if header.startswith("Bearer ") else ""
-    if token:
-        for caller, expected in configured.items():
-            if secrets.compare_digest(token.encode("utf-8"), expected.encode("utf-8")):
-                return caller
-    raise Problem(401, "SERVICE_TOKEN_INVALID", "A valid service token is required")
 
 
 def utcnow() -> datetime:

@@ -6,7 +6,7 @@ import os
 import unittest
 from uuid import uuid4
 
-from sqlalchemy import delete, insert, select, text
+from sqlalchemy import delete, insert, select
 from sqlalchemy.exc import IntegrityError
 
 from services.m2.applications import ApplicationStore
@@ -25,15 +25,7 @@ class ApplicationStorageTests(unittest.TestCase):
         cls.url = test_database_url_from_env()
         cls.engine = create_m2_engine(cls.url)
         cls.addClassCleanup(cls.engine.dispose)
-        with cls.engine.connect() as connection:
-            identity = connection.execute(text(
-                "SELECT current_database(), current_user, host(inet_server_addr()), "
-                "inet_server_port(), r.rolsuper, r.rolcreatedb, r.rolcreaterole, "
-                "current_setting('server_version_num')::int "
-                "FROM pg_roles r WHERE r.rolname = current_user")).one()
-            if (identity[:4] != ("m2_a_test", "m2_a_test", "127.0.0.1", cls.url.port)
-                    or any(identity[4:7]) or not 180000 <= identity[7] < 190000):
-                raise RuntimeError("Refusing unexpected PostgreSQL test identity/version")
+        infrastructure.verify_test_server(cls.engine, cls.url)
         # Use the existing migration helper without inheriting its test cases.
         infrastructure.PostgresUnitOfWorkTests.migrate.__func__(cls)
         cls.factory = create_session_factory(cls.engine)

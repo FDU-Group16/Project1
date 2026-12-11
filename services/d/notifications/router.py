@@ -1,4 +1,4 @@
-"""D-03 通知接口（需求 D-03-01、D-03-02）。
+"""D-03 通知接口（需求 D-03-01、D-03-02），归 M3-B 维护。
 
 - POST /internal/v1/notifications：M1、M2、M3 用服务令牌提交通知
 - /api/v1/notifications…：用户读取、标记本人的站内信

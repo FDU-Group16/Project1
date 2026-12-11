@@ -18,13 +18,13 @@
 
 ## 验证
 
-- 本机 PostgreSQL 16.16（CI 为 18）：`python -m unittest discover -s services/d/tests` 共 45 项通过，其中本次新增 19 项。
+- 同步脚手架后，在独立的 PostgreSQL 16.16 实例运行 `python -m unittest discover -s services/d/tests`，44 项全部通过，其中包括 14 项通知行为测试和 4 项公共服务令牌测试。
 - 变异检查：完全去掉 eventId 去重、重复提交不比较内容、标记已读不校验收件人、重试上限加一，对应测试均失败；只去掉提前查重这一层时测试仍通过，因为数据库唯一约束与 `ON CONFLICT` 仍保证去重。
 - 前端 typecheck 与生产构建通过；契约检查通过。
 
 ## 依赖与待办
 
 - 依赖 D-01 的 users 表（`id`、`email`、`status`）。D-01 合并前测试使用临时表；D-01 合并后需把测试的用户准备改为 D-01 的种子（测试会以失败提示）。
-- 依赖脚手架在 `services/d/main.py` 注册 `services.d.notifications.router`；脚手架合并前接口不对外生效。
+- 脚手架已在 `services/d/main.py` 挂载通知路由，D 应用的 OpenAPI 包含内部接收接口和 4 个站内信接口。
 - 部署需要 d-worker 进程与 Mailpit（任务卡 M1B-2）。
 - 未做：D-03-04 投递管理页（P1）、D-03-06 通知偏好（P2）。

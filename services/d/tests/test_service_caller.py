@@ -1,55 +1,40 @@
-"""services.platform.require_service_caller 的行为测试（D-01-09；D-03、D-04 内部接口依赖它）。"""
+"""M1A-1 acceptance for the shared service-token validator."""
 
 import os
 import unittest
 from unittest.mock import patch
 
-from starlette.requests import Request
+from fastapi import Request
 
 from services.platform import Problem, require_service_caller
 
-TOKENS = {"D_M1_TOKEN": "caller-test-m1-credential", "D_M2_TOKEN": "caller-test-m2-credential"}  # synthetic test-only values
-
-
-def request_with(authorization: str | None) -> Request:
-    headers = [] if authorization is None else [(b"authorization", authorization.encode())]
-    return Request({"type": "http", "headers": headers})
-
 
 class ServiceCallerTests(unittest.TestCase):
-    def setUp(self):
-        self.environment = patch.dict(os.environ, TOKENS)
-        self.environment.start()
-        os.environ.pop("D_M3_TOKEN", None)
+    def caller(self, authorization: bytes | None) -> str:
+        headers = [] if authorization is None else [(b"authorization", authorization)]
+        request = Request({"type": "http", "headers": headers})
+        return require_service_caller(request, "D", ("M1", "M2", "M3"))
 
-    def tearDown(self):
-        self.environment.stop()
+    def test_M1A_1_service_caller_returns_matching_configured_caller(self):
+        with patch.dict(os.environ, {"D_M1_TOKEN": "m1-test-token", "D_M2_TOKEN": "m2-test-token"}, clear=True):
+            self.assertEqual(self.caller(b"Bearer m2-test-token"), "M2")
 
-    def test_D_01_09_matching_token_returns_caller(self):
-        caller = require_service_caller(request_with("Bearer caller-test-m2-credential"), "D", ("M1", "M2", "M3"))
-        self.assertEqual(caller, "M2")
+    def test_M1A_1_service_caller_rejects_wrong_or_disallowed_token(self):
+        with patch.dict(os.environ, {"D_M1_TOKEN": "m1-test-token", "D_OTHER_TOKEN": "outside-test-token"}, clear=True):
+            for header in (b"Bearer wrong-test-token", b"Bearer m1-test-tokenX", b"Bearer outside-test-token", b"Basic m1-test-token"):
+                with self.subTest(header=header), self.assertRaises(Problem) as caught:
+                    self.caller(header)
+                self.assertEqual((caught.exception.status, caught.exception.code), (401, "SERVICE_TOKEN_INVALID"))
 
-    def test_D_01_09_wrong_or_user_token_is_401(self):
-        for header in ("Bearer not-a-service-token", "Bearer caller-test-m2-credentialX", "Basic abc"):
-            with self.assertRaises(Problem) as raised:
-                require_service_caller(request_with(header), "D", ("M1", "M2", "M3"))
-            self.assertEqual((raised.exception.status, raised.exception.code), (401, "SERVICE_TOKEN_INVALID"))
+    def test_M1A_1_service_caller_rejects_missing_token(self):
+        with patch.dict(os.environ, {"D_M1_TOKEN": "m1-test-token"}, clear=True):
+            for header in (None, b"Bearer "):
+                with self.subTest(header=header), self.assertRaises(Problem) as caught:
+                    self.caller(header)
+                self.assertEqual((caught.exception.status, caught.exception.code), (401, "SERVICE_TOKEN_INVALID"))
 
-    def test_D_01_09_missing_header_is_401(self):
-        with self.assertRaises(Problem) as raised:
-            require_service_caller(request_with(None), "D", ("M1", "M2"))
-        self.assertEqual(raised.exception.status, 401)
-
-    def test_D_01_09_token_of_caller_outside_allowed_list_is_rejected(self):
-        with self.assertRaises(Problem) as raised:
-            require_service_caller(request_with("Bearer caller-test-m2-credential"), "D", ("M1",))
-        self.assertEqual(raised.exception.status, 401)
-
-    def test_D_01_09_unconfigured_is_503(self):
-        with self.assertRaises(Problem) as raised:
-            require_service_caller(request_with("Bearer anything"), "D", ("M3",))
-        self.assertEqual((raised.exception.status, raised.exception.code), (503, "SERVICE_TOKEN_NOT_CONFIGURED"))
-
-
-if __name__ == "__main__":
-    unittest.main()
+    def test_M1A_1_service_caller_reports_missing_configuration(self):
+        with patch.dict(os.environ, {"D_M2_TOKEN": "", "M1_M2_TOKEN": "other-callee-token"}, clear=True):
+            with self.assertRaises(Problem) as caught:
+                self.caller(b"Bearer other-callee-token")
+            self.assertEqual((caught.exception.status, caught.exception.code), (503, "SERVICE_TOKEN_NOT_CONFIGURED"))
