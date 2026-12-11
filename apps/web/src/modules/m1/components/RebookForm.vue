@@ -10,7 +10,7 @@ let payload = ''; let key = idempotencyKey();
 onMounted(async () => { try { maxHours.value = (await m1Api.settings()).maxReservationHours; } catch { /* Reservation endpoint remains authoritative. */ } });
 async function submit() {
   if (busy.value) return;
-  const filters = { date: date.value, start: start.value, end: end.value, socket: false }; const validation = validateFilters(filters, maxHours.value); error.value = validation.date ?? validation.time ?? ''; if (error.value) return;
+  const filters = { date: date.value, start: start.value, end: end.value, socket: 'ANY' as const }; const validation = validateFilters(filters, maxHours.value); error.value = validation.date ?? validation.time ?? ''; if (error.value) return;
   const times = filterInterval(filters); const current = JSON.stringify(times); if (payload !== current) { payload = current; key = idempotencyKey(); }
   busy.value = true;
   try { const reservation = await m1Api.rebook(props.reservationId, times.startsAt, times.endsAt, key); await router.push(`/m1/reservations/${reservation.id}`); }

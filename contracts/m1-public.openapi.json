@@ -2,8 +2,8 @@
   "openapi": "3.1.0",
   "info": {
     "title": "M1 public API",
-    "version": "0.1.0-proposed",
-    "description": "Implemented consumer/provider behavior pending affected-owner review; D identity/notification/audit integration unverified. See m1-public.md."
+    "version": "1.0.0",
+    "description": "M1 seat reservation API using D-01/02/03/04 1.0.0. See m1-public.md for behavior and compatibility."
   },
   "paths": {
     "/api/v1/seats": {
@@ -28,6 +28,21 @@
               "type": "string",
               "title": "Endsat"
             }
+          },
+          {
+            "name": "socket",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "ANY",
+                "ANY_SOCKET",
+                "FIXED",
+                "RAIL"
+              ]
+            },
+            "description": "Explicit socket filter takes precedence over hasSocket. With neither filter, all socket types are included."
           },
           {
             "name": "hasSocket",
@@ -207,7 +222,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Settings"
+                  "$ref": "#/components/schemas/SettingsResponse"
                 }
               }
             }
@@ -327,13 +342,13 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Settings"
+                  "$ref": "#/components/schemas/SettingsResponse"
                 }
               }
             }
           },
           "422": {
-            "description": "Invalid request",
+            "description": "Invalid input, including SETTING_OUT_OF_RANGE for a parameter outside its range.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -397,7 +412,8 @@
           {
             "userBearer": []
           }
-        ]
+        ],
+        "description": "Requires config:manage. Provide one or more fields. Omitted settings retain their values."
       }
     },
     "/api/v1/reservations": {
@@ -511,7 +527,7 @@
             }
           },
           "409": {
-            "description": "Conflict",
+            "description": "Booking conflict, including RESERVATION_QUOTA_EXCEEDED when the caller has reached the upcoming limit.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -1046,6 +1062,16 @@
                 }
               }
             }
+          },
+          "429": {
+            "description": "CHECKIN_LOCKED after five invalid attempts within ten minutes.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
           }
         },
         "security": [
@@ -1296,7 +1322,7 @@
             }
           },
           "409": {
-            "description": "Conflict",
+            "description": "Booking conflict, including RESERVATION_QUOTA_EXCEEDED when the caller has reached the upcoming limit.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -1910,17 +1936,24 @@
         "properties": {
           "maxReservationHours": {
             "type": "integer",
-            "maximum": 24.0,
-            "minimum": 1.0,
-            "title": "Maxreservationhours"
+            "minimum": 1,
+            "maximum": 8
+          },
+          "bookingHorizonDays": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 14
+          },
+          "maxUpcomingReservations": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 10
           }
         },
         "additionalProperties": false,
         "type": "object",
-        "required": [
-          "maxReservationHours"
-        ],
-        "title": "Settings"
+        "title": "Settings",
+        "minProperties": 1
       },
       "ValidationError": {
         "properties": {
@@ -2011,6 +2044,14 @@
               "string",
               "null"
             ]
+          },
+          "socketType": {
+            "type": "string",
+            "enum": [
+              "FIXED",
+              "RAIL",
+              "NONE"
+            ]
           }
         },
         "required": [
@@ -2019,7 +2060,8 @@
           "roomName",
           "number",
           "hasSocket",
-          "departmentId"
+          "departmentId",
+          "socketType"
         ]
       },
       "Reservation": {
@@ -2078,8 +2120,7 @@
           "dependencyMode": {
             "type": "string",
             "enum": [
-              "real",
-              "development-substitutes"
+              "real"
             ]
           }
         },
@@ -2412,6 +2453,31 @@
         "required": [
           "items",
           "total"
+        ]
+      },
+      "SettingsResponse": {
+        "type": "object",
+        "properties": {
+          "maxReservationHours": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 8
+          },
+          "bookingHorizonDays": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 14
+          },
+          "maxUpcomingReservations": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 10
+          }
+        },
+        "required": [
+          "maxReservationHours",
+          "bookingHorizonDays",
+          "maxUpcomingReservations"
         ]
       }
     },

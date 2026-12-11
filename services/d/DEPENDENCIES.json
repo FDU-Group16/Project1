@@ -9,20 +9,23 @@
       "providers": [
         "D-01"
       ],
-      "status": "temporary",
-      "inventory": "services/d/tasks/2026-10-22-d02.md",
+      "status": "cleaned",
+      "inventory": "services/m1/tasks/2026-12-11-m1a3.md",
       "contract": {
-        "path": "contracts/d-dependencies.md",
-        "version": "0.1.0",
+        "path": "contracts/d-identity.openapi.json",
+        "version": "1.0.0",
         "status": "proposed"
       },
-      "marker_paths": [
-        "services/d/dependencies.py",
-        "services/d/development/__init__.py",
-        "services/d/development/identity.py",
-        "services/m1/temporary_dependencies/run_demo.py"
-      ],
-      "verification": null
+      "marker_paths": [],
+      "verification": {
+        "consumer_revision": "faeb2b823a8d9f3da7b7fc999fa9538fcdc12a13",
+        "provider_revisions": {
+          "D-01": "04cefd9d230e5c9086f78f3aac14ef28d65c83eb"
+        },
+        "environment": "local isolated PostgreSQL 18.7 and loopback FastAPI services",
+        "command": "BUSINESS_TEST_EXTERNAL=1 bash scripts/check.sh",
+        "evidence": "services/m1/tasks/2026-12-11-m1a3.md"
+      }
     }
   ]
 }

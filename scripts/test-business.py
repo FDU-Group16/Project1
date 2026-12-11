@@ -48,23 +48,13 @@ def provision_m2_disposable_database(*, admin_url, port):
     }
 
 
-def prepare_d02_test_departments(env):
-    """Prepare the department directory used by D-02 acceptance tests."""
-    seed_env = {
-        **env, "D_DATABASE_URL": env["TEST_D_DATABASE_URL"],
-        "D_BOOTSTRAP_ADMIN_PASSWORD": secrets.token_hex(24),
-    }
+def prepare_m1_d_test_identity(env):
+    """Seed the formal D identity provider in the disposable acceptance database."""
+    env.update(D_BOOTSTRAP_ADMIN_PASSWORD=secrets.token_hex(24), D_DEMO_PASSWORD=secrets.token_hex(24))
     subprocess.run(
-        [sys.executable, "-m", "services.d.seed", "--profile", "prod"],
-        cwd=ROOT, env=seed_env, check=True,
+        [sys.executable, "-m", "services.d.seed", "--profile", "demo"],
+        cwd=ROOT, env=env, check=True,
     )
-    with psycopg.connect(env["TEST_D_DATABASE_URL"]) as conn:
-        if conn.execute("SELECT to_regclass('d.departments')").fetchone()[0] is not None:
-            return
-        # Before D-01 lands, exercise D-02 with a minimal test directory in
-        # this disposable database. Only the code lookup is needed here.
-        conn.execute("CREATE TABLE d.departments (code text PRIMARY KEY)")
-        conn.execute("INSERT INTO d.departments (code) VALUES ('CS'), ('EE'), ('MATH'), ('ADMIN')")
 
 
 def main():
@@ -103,23 +93,24 @@ def main():
             subprocess.run([sys.executable, 'scripts/provision-databases.py'], cwd=ROOT, env=env, check=True)
             env.update(provision_m2_disposable_database(admin_url=env['DATABASE_ADMIN_URL'], port=port))
         subprocess.run([sys.executable, '-m', 'services.m2.tests.run_postgres'], cwd=ROOT, env=env, check=True)
-        env.update(APP_ENV='test', M1_USE_DEV_DEPENDENCIES='1', D_USE_DEV_IDENTITY='1')
+        env.update(APP_ENV='test')
         for key in ('D_M1_TOKEN', 'M1_M2_TOKEN', 'M1_M3_TOKEN', 'M1_CHECKIN_SECRET'):
             env[key] = secrets.token_hex(32)
-        prepare_d02_test_departments(env)
+        env.update(D_NOTIFICATION_TOKEN=env['D_M1_TOKEN'], D_AUDIT_TOKEN=env['D_M1_TOKEN'])
+        prepare_m1_d_test_identity(env)
         integration = ROOT / 'scripts' / 'test-m1-d-integration.py'
         if integration.exists():
             subprocess.run([sys.executable, str(integration)], cwd=ROOT, env=env, check=True)
+        # Use the seeded password sessions before the D unit tests reset identity data.
+        env.update(M3_TEST_DATABASE_URL=env['TEST_M3_DATABASE_URL'], M3_REQUIRE_POSTGRES='1', M3_REQUIRE_SCHEMA_OWNER='1', M3_TEST_ALLOW_RESET='1')
+        subprocess.run([sys.executable, 'services/m3/tests/integration_real_providers.py'], cwd=ROOT, env=env, check=True)
         for service in ('d', 'm1'):
             suite = ROOT / 'services' / service / 'tests'
             if not list(suite.glob('test_*.py')):
                 raise RuntimeError(f'No behavior tests found for {service}')
             subprocess.run([sys.executable, '-m', 'unittest', 'discover', '-s', str(suite), '-v'], cwd=ROOT, env=env, check=True)
         subprocess.run([sys.executable, 'scripts/test-mutations.py'], cwd=ROOT, env=env, check=True)
-        # The dedicated schemas are tested sequentially; M3 fixtures clear only
-        # their own disposable test rows. No consumer writes another schema.
-        env.update(M3_TEST_DATABASE_URL=env['TEST_M3_DATABASE_URL'], M3_REQUIRE_POSTGRES='1', M3_REQUIRE_SCHEMA_OWNER='1', M3_TEST_ALLOW_RESET='1')
-        subprocess.run([sys.executable, 'services/m3/tests/integration_real_providers.py'], cwd=ROOT, env=env, check=True)
+        subprocess.run([sys.executable, '-m', 'services.m1.tests.quota_mutation'], cwd=ROOT, env=env, check=True)
         subprocess.run([sys.executable, 'services/m3/tests/test_accounts_integration.py'], cwd=ROOT, env=env, check=True)
         subprocess.run([sys.executable, '-m', 'pytest', 'services/m3/tests', '-q'], cwd=ROOT, env=env, check=True)
     finally:

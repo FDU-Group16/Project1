@@ -7,9 +7,11 @@ import unittest
 from unittest.mock import patch
 from uuid import uuid4
 
+from fastapi import Header
 from fastapi.testclient import TestClient
 from services.d.main import app
-from services.d.dependencies import Identity, current_identity
+from services.d.dependencies import Identity, bearer, current_identity
+from services.platform import Problem
 from services.d.master_data import db
 from services.d.seed import seed
 
@@ -19,14 +21,30 @@ EE = {"Authorization": "Bearer dev-student-ee"}
 OPERATOR = {"Authorization": "Bearer dev-operator"}
 
 
+def fixture_identity(authorization: str | None = Header(None)):
+    token = bearer(authorization)
+    identities = {
+        "dev-room-admin": (None, "room:manage"),
+        "dev-student-cs": ("cs", "seat:reserve"),
+        "dev-student-ee": ("ee", "seat:reserve"),
+        "dev-operator": (None, "operations:read"),
+    }
+    if token not in identities:
+        raise Problem(401, "INVALID_IDENTITY", "Unknown test identity")
+    department, permission = identities[token]
+    return Identity(token, department, frozenset({permission}))
+
+
 @unittest.skipUnless(os.getenv("TEST_D_DATABASE_URL"), "Requires isolated PostgreSQL TEST_D_DATABASE_URL; no in-memory replacement")
 class MasterDataTests(unittest.TestCase):
     def setUp(self):
         self.environment = patch.dict(os.environ, {
-            "D_DATABASE_URL": os.environ["TEST_D_DATABASE_URL"], "APP_ENV": "test", "D_USE_DEV_IDENTITY": "1",
+            "D_DATABASE_URL": os.environ["TEST_D_DATABASE_URL"], "APP_ENV": "test",
             "D_M1_TOKEN": "d02-test-service-credential",  # synthetic test-only value
         })
         self.environment.start()
+        app.dependency_overrides[current_identity] = fixture_identity
+        self.addCleanup(app.dependency_overrides.pop, current_identity, None)
         self.rooms = []
         self.client_context = TestClient(app)
         self.client = self.client_context.__enter__()
@@ -60,6 +78,25 @@ class MasterDataTests(unittest.TestCase):
         response = self.client.post(f'/api/v1/rooms/{room["id"]}/seats', headers=ADMIN, json={"number": "01", **changes})
         self.assertEqual(response.status_code, 201, response.text)
         return response.json()
+
+    def test_D_02_02_R5_audit_mutations_and_rollback(self):
+        room = self.room()
+        seat = self.seat(room, socketType="FIXED")
+        path = f"/api/v1/seats/{seat['id']}"
+        with patch("services.d.master_data.record", side_effect=Problem(503, "AUDIT_ERROR", "Test boundary failure")):
+            rejected = self.client.patch(path, headers=ADMIN, json={"socketType": "RAIL"})
+            self.assertEqual(rejected.status_code, 503)
+        changed = self.client.patch(path, headers=ADMIN, json={"active": False, "socketType": "RAIL"})
+        self.assertEqual(changed.status_code, 200, changed.text)
+        self.client.delete(f"/api/v1/rooms/{room['id']}", headers=ADMIN)
+        self.client.delete(path, headers=ADMIN)
+        with db.connection() as conn:
+            rows = conn.execute("SELECT action, detail FROM audit_events WHERE target_id=%s", (seat["id"],)).fetchall()
+        audits = {row["action"]: row["detail"] for row in rows}
+        self.assertEqual(len(rows), 3)
+        self.assertEqual(audits["d.seat.deactivate"]["old"], {"active": True, "socketType": "FIXED"})
+        self.assertEqual(audits["d.seat.deactivate"]["new"], {"active": False, "socketType": "RAIL"})
+        self.assertEqual(audits["d.seat.retire"]["new"], {"retired": True})
 
     def test_create_update_stable_ids_and_real_persistence(self):
         room = self.room(departmentId="cs")
@@ -238,7 +275,7 @@ class MasterDataTests(unittest.TestCase):
             self.assertEqual({room["id"] for room in response.json()["items"]}, {public["id"], own["id"]})
             self.assertEqual(self.client.get(f'/api/v1/rooms/{own["id"]}/seats').json(), {"items": []})
         finally:
-            app.dependency_overrides.clear()
+            app.dependency_overrides[current_identity] = fixture_identity
 
 
 if __name__ == "__main__":

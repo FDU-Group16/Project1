@@ -6,9 +6,10 @@ from fastapi import APIRouter, Depends, Query, Request
 from psycopg import sql
 from psycopg.errors import UniqueViolation
 
+from services.d.audit import record
 from services.d.dependencies import Identity, current_identity, require_admin
 from services.d.models import Facility, RoomCreate, RoomPatch, RoomType, SeatCreate, SeatPatch
-from services.platform import Database, Problem, require_service_caller
+from services.platform import Database, Problem, require_service_caller, utcnow
 
 router = APIRouter()
 db = Database("d")
@@ -30,6 +31,32 @@ def seat_json(row: dict) -> dict:
     return {"id": row["id"], "roomId": row["room_id"], "number": row["number"],
             "socketType": row["socket_type"], "hasSocket": row["socket_type"] != "NONE",
             "active": row["active"], "retired": row["retired"]}
+
+
+def audit_change(conn, identity: Identity, resource: str, old: dict, new: dict):
+    changed = {field: new[field] for field in new if new[field] != old.get(field)}
+    if not changed:
+        return
+    action = "update"
+    if not old:
+        action = "create"
+    elif changed.get("retired"):
+        action = "retire"
+    elif "active" in changed:
+        action = "activate" if new["active"] else "deactivate"
+    record(conn, {
+        "eventId": str(uuid4()),
+        "occurredAt": utcnow(),
+        "sourceSystem": "D",
+        "actor": {"type": "USER", "id": identity.id},
+        "action": f"d.{resource}.{action}",
+        "target": {"type": resource, "id": new["id"]},
+        "result": "SUCCESS",
+        "detail": {
+            "old": {field: old.get(field) for field in changed},
+            "new": changed,
+        },
+    })
 
 
 def check_department(conn, department_id: str | None):
@@ -131,7 +158,9 @@ def create_room(body: RoomCreate, identity: Identity = Depends(current_identity)
     try:
         with db.connection() as conn:
             check_department(conn, body.departmentId)
-            return room_json(conn.execute(query, list(fields.values())).fetchone())
+            created = room_json(conn.execute(query, list(fields.values())).fetchone())
+            audit_change(conn, identity, "room", {}, created)
+            return created
     except UniqueViolation as exc:
         if exc.diag.constraint_name != "rooms_code_unique":
             raise
@@ -159,7 +188,9 @@ def update_room(room_id: str, body: RoomPatch, identity: Identity = Depends(curr
             check_department(conn, changes["departmentId"])
         assignments = [sql.SQL("{} = %s").format(sql.Identifier(ROOM_COLUMNS[key])) for key in changes]
         query = sql.SQL("UPDATE rooms SET {} WHERE id=%s RETURNING *").format(sql.SQL(", ").join(assignments))
-        return room_json(conn.execute(query, [*changes.values(), room_id]).fetchone())
+        updated = room_json(conn.execute(query, [*changes.values(), room_id]).fetchone())
+        audit_change(conn, identity, "room", room_json(row), updated)
+        return updated
 
 
 @router.delete("/api/v1/rooms/{room_id}")
@@ -169,9 +200,18 @@ def retire_room(room_id: str, identity: Identity = Depends(current_identity)):
         row = get_room(conn, room_id, lock=True)
         if row["retired"]:
             return room_json(row)
-        row = conn.execute("UPDATE rooms SET active=false,retired=true WHERE id=%s RETURNING *", (room_id,)).fetchone()
-        conn.execute("UPDATE seats SET active=false,retired=true WHERE room_id=%s", (room_id,))
-        return room_json(row)
+        updated = room_json(conn.execute(
+            "UPDATE rooms SET active=false,retired=true WHERE id=%s RETURNING *", (room_id,)
+        ).fetchone())
+        audit_change(conn, identity, "room", room_json(row), updated)
+        previous_seats = {seat["id"]: seat_json(seat) for seat in conn.execute(
+            "SELECT * FROM seats WHERE room_id=%s AND NOT retired", (room_id,)
+        )}
+        for seat in conn.execute(
+            "UPDATE seats SET active=false,retired=true WHERE room_id=%s AND NOT retired RETURNING *", (room_id,)
+        ):
+            audit_change(conn, identity, "seat", previous_seats[seat["id"]], seat_json(seat))
+        return updated
 
 
 @router.get("/api/v1/rooms/{room_id}/seats")
@@ -200,7 +240,9 @@ def create_seat(room_id: str, body: SeatCreate, identity: Identity = Depends(cur
             row = conn.execute("""INSERT INTO seats(id,room_id,number,socket_type,active)
                 VALUES (%s,%s,%s,%s,%s) RETURNING *""",
                 (str(uuid4()), room_id, body.number, body.socketType, body.active)).fetchone()
-            return seat_json(row)
+            created = seat_json(row)
+            audit_change(conn, identity, "seat", {}, created)
+            return created
     except UniqueViolation as exc:
         raise Problem(409, "SEAT_NUMBER_TAKEN", "座位编号已存在") from exc
 
@@ -213,11 +255,13 @@ def update_seat(seat_id: str, body: SeatPatch, identity: Identity = Depends(curr
             room, row = locked_seat(conn, seat_id)
             ensure_not_retired(room, "room")
             ensure_not_retired(row, "seat")
-            fields = seat_json(row)
-            fields.update(body.model_dump(exclude_unset=True))
+            previous = seat_json(row)
+            fields = {**previous, **body.model_dump(exclude_unset=True)}
             row = conn.execute("UPDATE seats SET number=%s,socket_type=%s,active=%s WHERE id=%s RETURNING *",
                 (fields["number"], fields["socketType"], fields["active"], seat_id)).fetchone()
-            return seat_json(row)
+            updated = seat_json(row)
+            audit_change(conn, identity, "seat", previous, updated)
+            return updated
     except UniqueViolation as exc:
         raise Problem(409, "SEAT_NUMBER_TAKEN", "座位编号已存在") from exc
 
@@ -226,9 +270,14 @@ def update_seat(seat_id: str, body: SeatPatch, identity: Identity = Depends(curr
 def retire_seat(seat_id: str, identity: Identity = Depends(current_identity)):
     require_admin(identity)
     with db.connection() as conn:
-        locked_seat(conn, seat_id)
-        row = conn.execute("UPDATE seats SET active=false,retired=true WHERE id=%s RETURNING *", (seat_id,)).fetchone()
-        return seat_json(row)
+        _, row = locked_seat(conn, seat_id)
+        if row["retired"]:
+            return seat_json(row)
+        updated = seat_json(conn.execute(
+            "UPDATE seats SET active=false,retired=true WHERE id=%s RETURNING *", (seat_id,)
+        ).fetchone())
+        audit_change(conn, identity, "seat", seat_json(row), updated)
+        return updated
 
 
 def require_room_reader(request: Request):

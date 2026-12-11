@@ -55,7 +55,7 @@ class HttpFailureBoundary(unittest.TestCase):
             'invalid-json':{'body':b'{"id":'},
             'non-object':{'body':b'[]'},
         }
-        with patch.dict(os.environ,{'M1_USE_DEV_DEPENDENCIES':'0','M1_DATABASE_URL':''}):
+        with patch.dict(os.environ,{'M1_DATABASE_URL':''}):
             with TestClient(app,raise_server_exceptions=False) as client:
                 for name,response in cases.items():
                     with self.subTest(response=name),http_provider(**response) as requests:
@@ -142,10 +142,11 @@ class AdapterBoundary(unittest.TestCase):
         room=copy.deepcopy(ROOM);room['seats'][0]['retired']=True
         self.rejected(room,True)
         room=copy.deepcopy(ROOM);room['futureField']='safe addition'
+        expected={**ROOM, 'seatReservable': True, 'seats': [{**ROOM['seats'][0], 'socketType': 'FIXED'}]}
         with patch.object(dependencies,'request_d',return_value=room):
-            self.assertEqual(dependencies.room('room'),ROOM)
+            self.assertEqual(dependencies.room('room'),expected)
         with patch.object(dependencies,'request_d',return_value={'items':[room],'futureField':'addition'}):
-            self.assertEqual(dependencies.rooms(),[ROOM])
+            self.assertEqual(dependencies.rooms(),[expected])
         self.rejected({'items':'wrong'})
         self.rejected({})
         self.rejected({'items':[None]})

@@ -9,9 +9,9 @@ const selectedRoom = ref<ExampleRoom | null>(null);
 const selectedSeat = ref<ExampleSeat | null>(null);
 const detailHeading = ref<HTMLElement | null>(null);
 const roomButtons = new Map<string, HTMLButtonElement>();
-const availableSeats = (room: ExampleRoom) => room.seats.filter((seat) => seat.state === 'available' && (!props.filters.socket || seat.socket));
+const availableSeats = (room: ExampleRoom) => room.seats.filter((seat) => seat.state === 'available' && (props.filters.socket === 'ANY' || seat.socket));
 const rooms = computed(() => exampleRooms.filter((room) => Number(props.filters.start) >= room.opens && Number(props.filters.end) <= room.closes && availableSeats(room).length > 0));
-const visibleSeats = computed(() => selectedRoom.value?.seats.filter((seat) => !props.filters.socket || seat.socket) ?? []);
+const visibleSeats = computed(() => selectedRoom.value?.seats.filter((seat) => props.filters.socket === 'ANY' || seat.socket) ?? []);
 const period = computed(() => `${props.filters.date} · ${hourLabel(props.filters.start)}–${hourLabel(props.filters.end)}`);
 
 async function openRoom(room: ExampleRoom) {

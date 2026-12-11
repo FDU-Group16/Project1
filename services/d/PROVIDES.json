@@ -4,38 +4,47 @@
     {
       "id": "D-01",
       "owner": "M2",
-      "status": "not_ready",
+      "status": "integration_ready",
       "status_file": "services/d/STATUS.md",
       "contract": {
-        "path": "contracts/d-dependencies.md",
-        "version": "0.1.0",
+        "path": "contracts/d-identity.openapi.json",
+        "version": "1.0.0",
         "status": "proposed"
       },
-      "implementation": null
+      "implementation": {
+        "revision": "04cefd9d230e5c9086f78f3aac14ef28d65c83eb",
+        "evidence": "services/m1/tasks/2026-12-11-m1a3.md"
+      }
     },
     {
       "id": "D-03",
       "owner": "M3",
-      "status": "not_ready",
+      "status": "integration_ready",
       "status_file": "services/d/STATUS.md",
       "contract": {
-        "path": "contracts/d-dependencies.md",
-        "version": "0.1.0",
+        "path": "contracts/d-notifications.openapi.json",
+        "version": "1.0.0",
         "status": "proposed"
       },
-      "implementation": null
+      "implementation": {
+        "revision": "faba8980d17f51ab0cfa55b96ade0876b8f8f982",
+        "evidence": "services/m1/tasks/2026-12-11-m1a3.md"
+      }
     },
     {
       "id": "D-04",
       "owner": "M3",
-      "status": "not_ready",
+      "status": "integration_ready",
       "status_file": "services/d/STATUS.md",
       "contract": {
-        "path": "contracts/d-dependencies.md",
-        "version": "0.1.0",
+        "path": "contracts/d-audit.openapi.json",
+        "version": "1.0.0",
         "status": "proposed"
       },
-      "implementation": null
+      "implementation": {
+        "revision": "c6d95ff7d868fbd10aba0b509186dc68085b9862",
+        "evidence": "services/m1/tasks/2026-12-11-m1a3.md"
+      }
     },
     {
       "id": "D-02",
@@ -44,12 +53,12 @@
       "status_file": "services/d/STATUS.md",
       "contract": {
         "path": "contracts/d-master-data.openapi.json",
-        "version": "0.1.0",
+        "version": "1.0.0",
         "status": "proposed"
       },
       "implementation": {
-        "revision": "13dcd59f9a46c859f8593b530d7aa54c27faaf1f",
-        "evidence": "services/d/tasks/2026-10-22-d02.md"
+        "revision": "faeb2b823a8d9f3da7b7fc999fa9538fcdc12a13",
+        "evidence": "services/m1/tasks/2026-12-11-m1a3.md"
       }
     }
   ]
