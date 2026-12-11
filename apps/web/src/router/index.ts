@@ -1,6 +1,7 @@
-import { createRouter, createWebHistory } from 'vue-router';
+import { createRouter, createWebHistory, type RouteLocationNormalized } from 'vue-router';
 import { nextTick, watch } from 'vue';
-import { auth, restoreIdentity, hasPermission } from '../shared/auth';
+import { auth, restoreIdentity } from '../shared/auth';
+import { canAccessRoute } from '../shared/auth/route-access';
 import { dRoutes } from '../modules/d/routes';
 import { m1Routes } from '../modules/m1/routes';
 import { m2Routes } from '../modules/m2/routes';
@@ -51,19 +52,21 @@ export const router = createRouter({
   },
 });
 
-router.beforeEach(async to => {
-  await restoreIdentity();
+function accessRedirect(to: RouteLocationNormalized) {
   if (import.meta.env.MODE === 'sandbox' && !auth.session && (to.name === 'login' || to.meta.requiresAuth)) {
     return { name: 'demo-accounts' };
   }
   if (to.meta.requiresAuth && !auth.session) return { path: '/login', query: { redirect: to.fullPath } };
-  if (Array.isArray(to.meta.permissionsAny) && !to.meta.permissionsAny.some(permission => typeof permission === 'string' && hasPermission(permission))) return '/403';
-  if (typeof to.meta.permission === 'string' && !hasPermission(to.meta.permission)) return '/403';
+  if (!canAccessRoute(to.meta)) return { name: 'forbidden' };
+}
+
+router.beforeEach(async to => {
+  await restoreIdentity();
+  return accessRedirect(to);
 });
 watch(() => auth.epoch, () => {
-  if (import.meta.env.MODE === 'sandbox' && !auth.session && router.currentRoute.value.name === 'login') {
-    void router.replace({ name: 'demo-accounts' });
-  } else if (!auth.session && router.currentRoute.value.meta.requiresAuth) void router.replace({ path: '/login', query: { redirect: router.currentRoute.value.fullPath } });
+  const redirect = accessRedirect(router.currentRoute.value);
+  if (redirect) void router.replace(redirect);
 });
 
 router.afterEach(async (to, from, failure) => {

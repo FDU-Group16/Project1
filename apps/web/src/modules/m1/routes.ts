@@ -9,7 +9,7 @@ export const m1Routes: RouteRecordRaw[] = [
     path: '/m1',
     name: 'm1-home',
     component: () => import('./pages/SeatSearchPage.vue'),
-    meta: { title: '座位搜索', section: 'm1', requiresAuth: true },
+    meta: { title: '座位搜索', section: 'm1', requiresAuth: true, permission: 'seat:reserve' },
   },
   {
     path: '/m1/preview',
@@ -22,7 +22,7 @@ export const m1Routes: RouteRecordRaw[] = [
     path: '/m1/reservations',
     name: 'm1-reservations',
     component: () => import('./pages/LiveReservationsPage.vue'),
-    meta: { title: '我的预约', section: 'm1', requiresAuth: true },
+    meta: { title: '我的预约', section: 'm1', requiresAuth: true, permission: 'seat:reserve' },
   },
   {
     path: '/m1/preview/reservations',
@@ -35,7 +35,7 @@ export const m1Routes: RouteRecordRaw[] = [
     path: '/m1/reservations/:id',
     name: 'm1-reservation-detail',
     component: () => import('./pages/LiveReservationDetailPage.vue'),
-    meta: { title: '预约详情', section: 'm1', requiresAuth: true },
+    meta: { title: '预约详情', section: 'm1', requiresAuth: true, permission: 'seat:reserve' },
   },
   {
     path: '/m1/preview/reservations/:id',

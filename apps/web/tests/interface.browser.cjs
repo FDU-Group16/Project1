@@ -75,7 +75,7 @@ const checks = [];
     await page.locator('.m1-room').first().waitFor();
     assert.equal(await page.locator('.m1-room').count(), 3);
     await page.getByRole('checkbox', { name: '仅看带插座的座位' }).check();
-    await page.waitForURL(url => url.searchParams.get('socket') === '1');
+    await page.waitForURL(url => url.searchParams.get('socket') === 'ANY_SOCKET');
     assert.equal(await page.locator('.m1-room').count(), 0, 'Changing filters clears old results');
     await page.getByRole('button', { name: '筛选示例', exact: true }).click();
     await page.locator('.m1-room').first().waitFor();
