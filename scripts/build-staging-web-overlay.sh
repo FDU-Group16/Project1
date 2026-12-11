@@ -17,9 +17,21 @@ if [[ -e "$destination" ]]; then
 fi
 
 temporary=$(mktemp -d "$PWD/.staging-web.XXXXXXXX")
-trap 'rm -rf -- "$temporary"' EXIT
-docker buildx build --platform linux/amd64 --file docker/web.Dockerfile --target staging-static \
-  --output "type=local,dest=$temporary/site" .
+container=""
+cleanup() {
+  if [[ -n "$container" ]]; then docker rm "$container" >/dev/null; fi
+  rm -rf -- "$temporary"
+}
+trap cleanup EXIT
+# Dev may only have the classic Docker CLI. Both builders export the same target.
+builder=(docker build)
+if docker buildx version >/dev/null 2>&1; then builder=(docker buildx build --load); fi
+"${builder[@]}" --platform linux/amd64 --file docker/web.Dockerfile --target build \
+  --build-arg WEB_MODE=staging --iidfile "$temporary/image.id" .
+container=$(docker create "$(cat "$temporary/image.id")")
+mkdir "$temporary/site"
+docker cp "$container:/workspace/apps/web/dist/." "$temporary/site/"
+rm -f -- "$temporary/image.id"
 [[ -s "$temporary/site/index.html" && -s "$temporary/site/test/index.html" ]]
 printf '%s\n' "$sha" > "$temporary/revision"
 # Concurrent retries can finish together. Publish a complete directory in one rename.
