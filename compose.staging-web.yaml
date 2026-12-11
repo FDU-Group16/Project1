@@ -1,4 +1,4 @@
-# Only the develop deployment adds this overlay for the exact checked-out release.
+# Root site uses staging assets and can reach the public demo only through its socket.
 services:
   web:
     volumes:
@@ -6,5 +6,15 @@ services:
         source: ./.staging-web/site
         target: /usr/share/nginx/html
         read_only: true
-        bind:
-          create_host_path: false
+        bind: { create_host_path: false }
+      - type: bind
+        source: ./docker/role-sandbox/ingress.conf
+        target: /etc/nginx/project1/test-routes.conf
+        read_only: true
+        bind: { create_host_path: false }
+      - role-sandbox-ingress:/run/role-sandbox:ro
+
+volumes:
+  role-sandbox-ingress:
+    external: true
+    name: ${SANDBOX_INGRESS_VOLUME:-campus-resource-staging-role-sandbox-ingress}

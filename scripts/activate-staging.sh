@@ -59,7 +59,23 @@ compose_for() {
   elif [[ "$deployment_environment" == production && -f "$source_dir/release.json" ]]; then
     mailpit="campus-resource-mailpit:${source_dir##*/}"
   fi
-  MAILPIT_IMAGE="$mailpit" DEPLOY_SHA="${source_dir##*/}" docker compose -p "$project" --env-file "$env_file" "${files[@]}" "$@"
+  SANDBOX_INGRESS_VOLUME="$project-role-sandbox-ingress" MAILPIT_IMAGE="$mailpit" DEPLOY_SHA="${source_dir##*/}" docker compose -p "$project" --env-file "$env_file" "${files[@]}" "$@"
+}
+
+has_sandbox() {
+  [[ "$deployment_environment" == staging && -f "$1/compose.role-sandbox.yaml" ]]
+}
+
+sandbox() {
+  DEPLOY_ENVIRONMENT=staging bash "$controller/scripts/activate-demo-sandbox.sh" "$1" "$2" "$deployment_root" "$project"
+}
+
+restore_sandbox() {
+  if [[ -n "$previous_release" ]] && has_sandbox "$previous_release"; then
+    sandbox restore "$previous_release"
+  elif has_sandbox "$release"; then
+    sandbox stop "$release"
+  fi
 }
 
 # Compose can map these container ports to different loopback ports on each host.
@@ -121,6 +137,7 @@ sys.exit(0 if valid else 1)' "${source_dir##*/}" || return 1
     actual=$(curl --silent --output /dev/null --max-time 3 --write-out '%{http_code}' "http://${web_address}/test") || return 1
     [[ "$actual" == "$expected" ]] || return 1
   fi
+  if has_sandbox "$source_dir"; then sandbox check "$source_dir" || return 1; fi
   if [[ -f "$source_dir/services/m3/export_contract.py" || -f "$source_dir/release.json" ]]; then
     curl --fail --silent --max-time 3 "http://${web_address}/api/m3/v1/context" >/dev/null || return 1
   fi
@@ -180,6 +197,7 @@ rollback() {
   trap - ERR
   rm -f "${deployment_root}/.current-next"
   echo "$deployment_environment deployment of $sha failed; restoring the previous release" >&2
+  restore_sandbox || echo "Sandbox recovery failed; inspect the isolated project" >&2
   if [[ -n "$previous_release" ]]; then
     local previous_has_version=no
     if grep -qs '^ARG GIT_SHA' "$previous_release/docker/api.Dockerfile"; then previous_has_version=yes; fi
@@ -239,6 +257,12 @@ else
   compose_for "$release" exec -T postgres pg_isready -U campus -d campus >/dev/null
 fi
 
+if has_sandbox "$release"; then
+  if ! sandbox prepare "$release"; then
+    restore_sandbox || echo "Sandbox recovery failed; inspect the isolated project" >&2
+    exit 1
+  fi
+fi
 trap rollback ERR
 start_applications "$release"
 wait_until_healthy "$release" yes
