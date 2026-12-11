@@ -27,18 +27,22 @@ ROOT = Path(__file__).resolve().parents[3]
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--prepare-only', action='store_true', help='prepare database and seeds, without starting servers')
+    parser.add_argument('--web-port', type=int, default=80, help='Web listen port (default 80)')
     args = parser.parse_args()
+    if not 1 <= args.web_port <= 65535:
+        parser.error('--web-port must be between 1 and 65535')
     python = ROOT / '.venv/bin/python'
     if not python.exists():
         parser.error('Run uv sync --frozen first')
     if not (ROOT / 'apps/web/node_modules').exists():
         parser.error('Run npm --prefix apps/web ci first')
-    for port in (3101, 3104, 5173):
-        with socket.socket() as sock:
-            try:
-                sock.bind(('127.0.0.1', port))
-            except OSError:
-                parser.error(f'Port {port} is already in use; existing processes were not stopped')
+    if not args.prepare_only:
+        for port in (3101, 3104, args.web_port):
+            with socket.socket() as sock:
+                try:
+                    sock.bind(('127.0.0.1', port))
+                except OSError as error:
+                    parser.error(f'Cannot bind to 127.0.0.1:{port}: {error}')
     config_path = ROOT / '.env.m1-development.json'
     if config_path.exists():
         config = json.loads(config_path.read_text())
@@ -81,7 +85,7 @@ def main():
         [str(python), '-m', 'uvicorn', 'services.d.main:app', '--host', '127.0.0.1', '--port', '3104'],
         [str(python), '-m', 'uvicorn', 'services.m1.main:app', '--host', '127.0.0.1', '--port', '3101'],
         [str(python), '-m', 'services.m1.scheduler'],
-        ['npm', '--prefix', 'apps/web', 'run', 'dev', '--', '--host', '127.0.0.1', '--strictPort'],
+        ['npm', '--prefix', 'apps/web', 'run', 'dev', '--', '--host', '127.0.0.1', '--port', str(args.web_port), '--strictPort'],
     ]
     children = []
     def interrupt(signum, frame):
@@ -91,7 +95,7 @@ def main():
         for command in commands:
             children.append(subprocess.Popen(command, cwd=ROOT, env=env, start_new_session=True))
         print('Development substitutes ENABLED: synthetic identity and simulated notification/audit. D-02 and M1 use real PostgreSQL + HTTP.', flush=True)
-        print('Web: http://127.0.0.1:5173 — select a synthetic identity on the login page. Ctrl+C stops this run.', flush=True)
+        print(f'Web: http://127.0.0.1:{args.web_port} — select a synthetic identity on the login page. Ctrl+C stops this run.', flush=True)
         while all(child.poll() is None for child in children):
             time.sleep(0.3)
         raise RuntimeError('A development service exited; stopping the others')

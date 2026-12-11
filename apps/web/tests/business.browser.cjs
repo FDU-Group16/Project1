@@ -1,7 +1,7 @@
 /* Explicit local synthetic environment only; real UI, HTTP and PostgreSQL. */
 const assert = require('node:assert/strict');
 const { chromium } = require('playwright');
-const base = process.argv[2] || 'http://127.0.0.1:5173';
+const base = process.argv[2] || 'http://127.0.0.1';
 const target = new URL(base);
 assert(process.env.WEB_BUSINESS_TEST === '1', 'Set WEB_BUSINESS_TEST=1 for disposable synthetic data.');
 assert(['127.0.0.1', 'localhost'].includes(target.hostname), 'Business mutations are local-only.');

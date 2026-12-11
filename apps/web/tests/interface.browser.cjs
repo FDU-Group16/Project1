@@ -5,7 +5,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
 const path = require('node:path');
 
-const base = process.argv[2] || 'http://127.0.0.1:4187';
+const base = process.argv[2] || 'http://127.0.0.1';
 const screenshotDir = process.env.WEB_SCREENSHOT_DIR;
 const checks = [];
 

@@ -14,8 +14,9 @@
 
 | 检查 | 已核实的结果 |
 | --- | --- |
+| 代码基线 | 2026-12-11 从 `origin` 获取 `develop`，以 `origin/develop` 的 `d08f4f4` 为初次同步和本地完整检查基线，在独立工作分支 `codex/deployment-host-cutover` 开发部署配置。 |
 | SSH 与容器运行环境 | 两台新主机分别通过专用 SSH 密钥登录和严格主机密钥检查。两台均已安装 Docker Engine 29.1.3 与 Compose 2.40.3。 |
-| 环境边界 | GitHub 将 `staging` 限定为 `develop`，将 `production` 限定为 `main`。两台主机的 Web 绑定均为 `127.0.0.1:8080`。 |
+| 环境边界 | GitHub 将 `staging` 限定为 `develop`，将 `production` 限定为 `main`。两台主机初始化时使用 8080，现已逐台核实服务器私有 `.env` 配置为 `127.0.0.1:80`，文件权限为 `600`。首次部署的运行态端口由健康检查另行验证。 |
 | 本地验证 | 在 `develop` 基线 `d08f4f4` 运行 `bash scripts/check.sh` 通过，覆盖 PostgreSQL/HTTP 集成、Vue 类型检查和生产构建。切换分支另通过部署镜像脚本测试和 Compose 配置校验。 |
 | 首次部署 | 测试环境以切换后的 GitHub Actions 部署任务和新主机的 `current` SHA 验收。生产环境等待工作流与应用代码经评审合入 `main`，首次发布及业务验收待验证。 |
 
@@ -32,7 +33,7 @@
    DEPLOY_ENVIRONMENT=production bash scripts/init-staging-env.sh
    ```
 
-3. 两台主机的 Web 都沿用 `STAGING_WEB_BIND_ADDRESS` 和 `STAGING_WEB_PORT` 配置名，默认通过 SSH 隧道或本机反向代理访问 `127.0.0.1:8080`。API 的 `3101–3104` 端口只绑定回环地址，PostgreSQL 仅在 Compose 网络内可达。Web 的 Nginx 转发 M1、D 和 M3 业务请求，具体路径见 [Nginx 配置](../docker/nginx.conf)。对外域名、TLS 及访问控制需按环境单独配置。[Compose 配置](../compose.staging.yaml)
+3. 两台主机的 Web 都沿用 `STAGING_WEB_BIND_ADDRESS` 和 `STAGING_WEB_PORT` 配置名，默认通过 SSH 隧道或本机反向代理访问 `127.0.0.1:80`。首次初始化可用 `STAGING_WEB_PORT` 指定其他端口。对已有环境，只需在服务器私有 `.env` 更新该项，下一次激活时由 Compose 应用。API 的 `3101–3104` 端口只绑定回环地址，PostgreSQL 仅在 Compose 网络内可达。Web 的 Nginx 转发 M1、D 和 M3 业务请求，具体路径见 [Nginx 配置](../docker/nginx.conf)。对外域名、TLS 及访问控制需按环境单独配置。[Compose 配置](../compose.staging.yaml)
 
 ## GitHub 环境与 SSH 凭据
 
@@ -62,5 +63,5 @@ GitHub runner 使用该次运行的 `GITHUB_TOKEN` 发布 API、Web 和固定版
 
 ```bash
 basename "$(readlink -f "$HOME/campus-resource-staging/current")"
-curl --fail --silent --output /dev/null http://127.0.0.1:8080/
+curl --fail --silent --output /dev/null http://127.0.0.1/
 ```

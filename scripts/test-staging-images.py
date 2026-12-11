@@ -90,7 +90,7 @@ if program == "docker":
                                     env=state["running_environment"]).returncode
             finish(passed)
         if "port" in args:
-            finish(output="127.0.0.1:8080")
+            finish(output="127.0.0.1:80")
         finish()
     if args[:1] == ["info"]:
         finish()
@@ -315,6 +315,18 @@ class StagingImagesTest(unittest.TestCase):
         self.assertIn("campus-resource-production/current", commands[0])
         self.assertIn("DEPLOY_ENVIRONMENT=production", commands[-1])
         self.assertIn(f"campus-resource-production/releases/{SHA}/", commands[-1])
+
+    def test_new_environment_web_port_defaults_to_80_and_allows_an_override(self) -> None:
+        self.env.pop("STAGING_WEB_PORT", None)
+        for environment, expected_port in (("staging", "80"), ("production", "9080")):
+            with self.subTest(environment=environment):
+                self.env["DEPLOY_ENVIRONMENT"] = environment
+                if environment == "production":
+                    self.env["STAGING_WEB_PORT"] = expected_port
+                self.assert_success(self.run_script("init-staging-env.sh"))
+                env_file = self.home / f"campus-resource-{environment}" / ".env"
+                settings = dict(line.split("=", 1) for line in env_file.read_text().splitlines())
+                self.assertEqual(settings["STAGING_WEB_PORT"], expected_port)
 
     def test_production_check_rejects_running_test_accounts(self) -> None:
         self.assert_success(self.run_script("init-staging-env.sh"))

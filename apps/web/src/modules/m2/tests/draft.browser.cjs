@@ -2,7 +2,7 @@
 const assert = require('node:assert/strict');
 const { chromium } = require('playwright');
 
-const base = process.argv[2] || 'http://127.0.0.1:4187';
+const base = process.argv[2] || 'http://127.0.0.1';
 const localTime = date => new Intl.DateTimeFormat('sv-SE', {
   timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit',
   hour: '2-digit', minute: '2-digit', hour12: false,

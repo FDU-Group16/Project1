@@ -3,7 +3,7 @@
 // Run: NODE_PATH=<existing playwright> node apps/web/tests/shared-client.browser.cjs <vite-base>
 const { chromium } = require('playwright');
 const assert = require('node:assert/strict');
-const base = process.argv[2] || 'http://127.0.0.1:5173';
+const base = process.argv[2] || 'http://127.0.0.1';
 const checks = [];
 
 (async () => {

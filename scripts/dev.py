@@ -23,7 +23,7 @@ ROOT = Path(__file__).resolve().parents[1]
 WEB = ROOT / "apps" / "web"
 SERVICES = (("m1", 3101), ("m2", 3102), ("m3", 3103), ("d", 3104))
 HOST = "127.0.0.1"
-WEB_PORT = 5173
+DEFAULT_WEB_PORT = 80
 OUTPUT_LOCK = threading.Lock()
 
 
@@ -108,8 +108,8 @@ def prepare(install: bool) -> tuple[str, str]:
     return str(python), npm
 
 
-def check_ports() -> None:
-    for name, port in (*SERVICES, ("web", WEB_PORT)):
+def check_ports(web_port: int) -> None:
+    for name, port in (*SERVICES, ("web", web_port)):
         with socket.socket() as listener:
             listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
             try:
@@ -133,9 +133,9 @@ def check_running(processes: dict[str, subprocess.Popen]) -> None:
             raise RuntimeError(f"{name} 已退出（状态码 {code}），停止其余服务。")
 
 
-def wait_ready(processes: dict[str, subprocess.Popen]) -> None:
+def wait_ready(processes: dict[str, subprocess.Popen], web_port: int) -> None:
     pending = {name: (port, "/healthz") for name, port in SERVICES}
-    pending["web"] = (WEB_PORT, "/")
+    pending["web"] = (web_port, "/")
     opener = build_opener(ProxyHandler({}))
     deadline = time.monotonic() + 30
     while pending and time.monotonic() < deadline:
@@ -171,11 +171,14 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="一键启动本机四个 FastAPI 服务与 Vue 前端；沿用当前环境配置，业务数据库及外部依赖需另行配置。")
     parser.add_argument("--install", action="store_true", help="重新同步后端与前端依赖；首次运行自动安装缺失的环境")
     parser.add_argument("--no-reload", action="store_true", help="关闭后端自动重载")
+    parser.add_argument("--web-port", type=int, default=DEFAULT_WEB_PORT, help="Web 监听端口（默认 80）")
     args = parser.parse_args()
+    if not 1 <= args.web_port <= 65535:
+        parser.error("--web-port 必须介于 1 与 65535 之间")
     processes: dict[str, subprocess.Popen] = {}
     signal.signal(signal.SIGTERM, interrupt)
     try:
-        check_ports()
+        check_ports(args.web_port)
         python, npm = prepare(args.install)
         commands = {}
         for name, port in SERVICES:
@@ -183,7 +186,7 @@ def main() -> int:
             if not args.no_reload:
                 command += ["--reload", "--reload-dir", str(ROOT / "services")]
             commands[name] = command
-        commands["web"] = [npm, "--prefix", str(WEB), "run", "dev", "--", "--host", HOST, "--port", str(WEB_PORT), "--strictPort"]
+        commands["web"] = [npm, "--prefix", str(WEB), "run", "dev", "--", "--host", HOST, "--port", str(args.web_port), "--strictPort"]
         for name, command in commands.items():
             process = subprocess.Popen(
                 command, cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
@@ -191,8 +194,8 @@ def main() -> int:
             )
             processes[name] = process
             threading.Thread(target=forward_output, args=(name, process), daemon=True).start()
-        wait_ready(processes)
-        log(f"\n前后端 HTTP 入口已启动：\n  Web  http://{HOST}:{WEB_PORT}")
+        wait_ready(processes, args.web_port)
+        log(f"\n前后端 HTTP 入口已启动：\n  Web  http://{HOST}:{args.web_port}")
         for name, port in SERVICES:
             log(f"  {name.upper():3}  http://{HOST}:{port}/docs  （健康检查：/healthz）")
         log("健康检查通过不代表业务依赖可用。本启动器不自动启用开发替身；M1 调度器需单独启动。按 Ctrl+C 停止本次服务。\n")

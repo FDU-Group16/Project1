@@ -2,7 +2,7 @@
 const assert = require('node:assert/strict');
 const { chromium } = require('playwright');
 
-const base = process.argv[2] || 'http://127.0.0.1:4187';
+const base = process.argv[2] || 'http://127.0.0.1';
 
 (async () => {
   const browser = await chromium.launch({ headless: true, ...(process.env.WEB_BROWSER_CHANNEL ? { channel: process.env.WEB_BROWSER_CHANNEL } : {}) });

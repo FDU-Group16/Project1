@@ -1,5 +1,7 @@
 # M1 模块状态与交接
 
+2026-12-11 本地开发入口使用 Web 80，可通过 `--web-port N` 覆盖。已检查端口参数的范围和 Python 语法；本轮未启动带数据库种子的 M1 演示。[开发启动器](temporary_dependencies/run_demo.py) · [公共 Web 验证](../../apps/web/STATUS.md)
+
 更新时间：2026-10-27。M1-01～08 实现 `m1@0b37222` 已按用户授权快进集成至本地 `develop`，不代表真实外部依赖或部署验收；[本次集成与推送记录](../../docs/tasks/2026-10-27-m1-develop-integration.md)。原主任务：[按需求完成M1与D-02](tasks/2026-10-22-completion.md)；详细验证：[后端验收记录](tasks/2026-10-22-backend-verification.md)。
 
 ## 已实现
