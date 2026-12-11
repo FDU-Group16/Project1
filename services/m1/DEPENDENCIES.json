@@ -9,15 +9,23 @@
       "providers": [
         "D-01"
       ],
-      "status": "integrating",
+      "status": "cleaned",
       "inventory": "services/m1/tasks/2026-12-11-m1a3.md",
       "contract": {
-        "path": "contracts/d-dependencies.md",
-        "version": "0.1.0",
+        "path": "contracts/d-identity.openapi.json",
+        "version": "1.0.0",
         "status": "proposed"
       },
       "marker_paths": [],
-      "verification": null
+      "verification": {
+        "consumer_revision": "faeb2b823a8d9f3da7b7fc999fa9538fcdc12a13",
+        "provider_revisions": {
+          "D-01": "04cefd9d230e5c9086f78f3aac14ef28d65c83eb"
+        },
+        "environment": "local isolated PostgreSQL 18.7 and loopback FastAPI services",
+        "command": "BUSINESS_TEST_EXTERNAL=1 bash scripts/check.sh",
+        "evidence": "services/m1/tasks/2026-12-11-m1a3.md"
+      }
     },
     {
       "id": "M1-D-DELIVERY",
@@ -25,7 +33,7 @@
         "D-03",
         "D-04"
       ],
-      "status": "integrating",
+      "status": "cleaned",
       "inventory": "services/m1/tasks/2026-12-11-m1a3.md",
       "contract": {
         "path": "contracts/d-dependencies.md",
@@ -33,7 +41,16 @@
         "status": "proposed"
       },
       "marker_paths": [],
-      "verification": null
+      "verification": {
+        "consumer_revision": "faeb2b823a8d9f3da7b7fc999fa9538fcdc12a13",
+        "provider_revisions": {
+          "D-03": "faba8980d17f51ab0cfa55b96ade0876b8f8f982",
+          "D-04": "c6d95ff7d868fbd10aba0b509186dc68085b9862"
+        },
+        "environment": "local isolated PostgreSQL 18.7 and loopback FastAPI services",
+        "command": "BUSINESS_TEST_EXTERNAL=1 bash scripts/check.sh",
+        "evidence": "services/m1/tasks/2026-12-11-m1a3.md"
+      }
     }
   ]
 }
