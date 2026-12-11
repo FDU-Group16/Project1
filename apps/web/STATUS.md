@@ -1,5 +1,11 @@
 # Web 公共部分状态
 
+## 2026-12-12 用户管理导航入口
+
+D-01-04 的创建账号功能已在 D 实现。公共顶栏现从现有路由读取 `user:manage` 权限，授权用户可从「用户管理」进入「新建用户」。主站路径为 `/admin/users`，共享演示站为 `/test/admin/users`。本次只变更公共导航与回归测试，沿用 [D-01 接口](../../contracts/d-identity.openapi.json)。[导航](src/App.vue) · [D 身份管理页面](src/modules/d/identity/STATUS.md)
+
+`codex/admin-user-navigation` 于 2026-12-12 从团队 `origin/develop@3115c5f` 同步。三个环境构建的 WebKit 回归已验证仅有用户管理权限的账号能从顶栏打开创建表单，维修身份不显示入口。公共 Web 与 D-01 维护组负责评审，部署以 develop 发布记录为准。[浏览器回归](tests/demo-accounts.browser.cjs)
+
 ## 2026-12-12 按实际权限显示业务导航
 
 本次 D-01-02 前端任务基于团队 `origin/develop@47dfc61`，已在 `codex/role-navigation` 独立工作树同步。顶部导航、首页业务快捷入口与路由守卫共用[路由权限判断](src/shared/auth/route-access.ts)，使用 D-01 返回的权限并集。登录、恢复会话和换号时按当前身份显示入口。座位业务、整室申请、审批待办与工单各按对应路由的权限显示。运营和配置身份可从顶栏直达使用统计或预约设置。[入口组合](src/App.vue) · [D-01 身份契约](../../contracts/d-identity.openapi.json)
