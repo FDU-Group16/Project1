@@ -4,6 +4,7 @@ from contextlib import contextmanager
 from datetime import datetime, timezone
 import os
 from pathlib import Path
+import secrets
 
 import psycopg
 from psycopg import sql
@@ -17,6 +18,25 @@ class Problem(Exception):
     def __init__(self, status: int, code: str, detail: str):
         self.status, self.code, self.detail = status, code, detail
         super().__init__(detail)
+
+
+def require_service_caller(request: Request, callee: str, allowed: tuple[str, ...]) -> str:
+    configured_tokens = {
+        caller: token
+        for caller in allowed
+        if (token := os.getenv(f"{callee}_{caller}_TOKEN"))
+    }
+    if not configured_tokens:
+        raise Problem(503, "SERVICE_TOKEN_NOT_CONFIGURED", "服务令牌未配置")
+
+    authorization = request.headers.get("authorization", "").split()
+    if len(authorization) == 2 and authorization[0].lower() == "bearer":
+        supplied_token = authorization[1].encode()
+        for caller, expected_token in configured_tokens.items():
+            if secrets.compare_digest(supplied_token, expected_token.encode()):
+                return caller
+
+    raise Problem(401, "SERVICE_TOKEN_INVALID", "服务令牌无效")
 
 
 def install_errors(app: FastAPI):

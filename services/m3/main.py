@@ -6,6 +6,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from sqlalchemy.exc import SQLAlchemyError
+from services.common import install_version
 from .database import Database
 from .dev_dependencies import DevelopmentDirectory
 from .http_directory import DirectoryFailure, HttpDirectory, valid_base_url
@@ -97,6 +98,7 @@ def create_app(settings=None, *, directory=None, db=None, clock=utcnow, m1_clien
             db.close()
 
     app = FastAPI(title="M3 Repair Work Orders", version="1.0.0", lifespan=lifespan)
+    install_version(app, "m3-api")
     app.state.service, app.state.worker, app.state.db = service, worker, db
     app.state.settings, app.state.directory = settings, directory
 
