@@ -1,5 +1,12 @@
 # D 模块状态与交接
 
+## 2026-12-11 共享 staging 的受邀测试选角
+
+- D-01-01、D-01-03。共享 staging 的 D 在原库和原账号上运行，保留正式密码登录及业务权限。独立挂载的 [ASGI 包装模块](../../docker/staging-picker/staging_picker.py) 提供 `POST /test/activate` 和 `POST /test/session`。常规 `services.d.main:app`、正式镜像和 [D-01 v1.0.0](../../contracts/d-identity.openapi.json) 未添加这两个入口。
+- 部署人员通过 SSH 在 staging D 容器内运行 `python -m staging_picker invite`，将一次性值通过私密渠道交付。邀请有效 10 分钟。浏览器在配置的唯一可信来源消费邀请后取得仅用于 `/test` 的 HttpOnly、SameSite=Strict 授权 cookie，最长 2 小时。公网来源须为 HTTPS。HTTP 仅开放给配置的回环地址。正常 D 登录取得的演示 `sysadmin` 令牌，具备 `user:manage` 和 `role:manage` 两项有效权限时，也可在首次选角时建立授权。普通角色、初始 `admin`、选角签发的管理员令牌均无法自行建立授权。
+- 选角仅接受 [种子清单](identity/seed.py) 中的 14 个账号。权限实时取自共享 D 库。新角色会话、前一测试会话撤销和 D-04 事件在同一事务提交。鉴权失败保留当前会话。邀请和授权使用分域随机凭证，库中仅存摘要，均无法用于正式 D Bearer 鉴权。`d.staging_picker_grants` 仅由 staging 包装模块建立。授权与选择事件使用 `d.staging_picker.*`，排除明文邀请、cookie 和令牌。
+- 本机对临时 PostgreSQL 使用真实 D 登录和审计，7 项回归全部通过，覆盖邀请重放、越权、过期和跨来源拒绝，14 个角色账号、并发切换、失败回滚和正常 D 的共享读取。[回归用例](../../docker/staging-picker/test_picker.py) · [部署交接](../../docs/tasks/2026-12-11-dev-accounts-offline-production.md)。命令为 `.venv/bin/python -m unittest discover -s docker/staging-picker -p test_picker.py -v`。共享 staging 的线上验收另行登记。
+
 ## 2026-12-11 M1A-3 D-02 同事务审计
 
 - D-02-02-R5 与 D-04-02 已实现。房间和座位登记、修改、停用、启用、注销均调用 D-04 的 `record(conn, event)`，在同一事务保存变更值。房间级联注销逐座记录。入口与响应继续使用 [D-02 v1.0.0](../../contracts/d-master-data.openapi.json)。

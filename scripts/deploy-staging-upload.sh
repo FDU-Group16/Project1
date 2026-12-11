@@ -10,40 +10,9 @@ if [[ ! "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ ]]; then
   exit 1
 fi
 
-case "${1:-}" in
-  --build-on-dev)
-    [[ "${DEPLOY_ENVIRONMENT:-staging}" == staging ]] || { echo "Host builds require staging" >&2; exit 1; }
-    ;;
-  --rollback|'')
-    : "${STAGING_REGISTRY_USER:?STAGING_REGISTRY_USER is required}"
-    : "${STAGING_REGISTRY_TOKEN:?STAGING_REGISTRY_TOKEN is required}"
-    if [[ ! "$STAGING_REGISTRY_USER" =~ ^[A-Za-z0-9_-]+(\[bot\])?$ ]]; then
-      echo "Invalid registry user" >&2
-      exit 1
-    fi
-    if [[ "${1:-}" == --rollback ]]; then
-      if [[ "${DEPLOY_ENVIRONMENT:-}" != production || "${GITHUB_REF:-}" != refs/heads/main ||
-            $# != 2 || ! "$2" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ||
-            ! "${GITHUB_REPOSITORY:-}" =~ ^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$ ]]; then
-        echo "Rollback requires main, production, a repository and a vX.Y.Z version tag" >&2
-        exit 1
-      fi
-      target_sha="$(git rev-parse --verify "refs/tags/$2^{commit}")"
-      if [[ ! "$target_sha" =~ ^[0-9a-f]{40}$ ]] || ! git merge-base --is-ancestor "$target_sha" "$GITHUB_SHA"; then
-        echo "The version tag must point to a commit on main" >&2
-        exit 1
-      fi
-    else
-      for image in "${STAGING_API_IMAGE:?}" "${STAGING_WEB_IMAGE:?}" "${STAGING_POSTGRES_IMAGE:?}"; do
-        if [[ ! "$image" =~ ^ghcr\.io/[a-z0-9][a-z0-9._/-]*@sha256:[0-9a-f]{64}$ ]]; then
-          echo "Expected immutable GHCR image references" >&2
-          exit 1
-        fi
-      done
-    fi
-    ;;
-  *) echo "Unknown deployment option: $1" >&2; exit 1 ;;
-esac
+[[ "${1:-}" == --build-on-dev && "${DEPLOY_ENVIRONMENT:-staging}" == staging ]] || {
+  echo "Use --build-on-dev for staging; production requires the offline release controller" >&2; exit 1;
+}
 if [[ ! "$STAGING_SSH_HOST" =~ ^[A-Za-z0-9][A-Za-z0-9.-]*$ ]] ||
    [[ ! "$STAGING_SSH_USER" =~ ^[A-Za-z_][A-Za-z0-9_.-]*$ ]]; then
   echo "Invalid staging SSH host or user" >&2
@@ -84,26 +53,8 @@ ssh_options=(
 )
 ssh_target="${STAGING_SSH_USER}@${STAGING_SSH_HOST}"
 
-deployment_environment="${DEPLOY_ENVIRONMENT:-staging}"
-case "$deployment_environment" in
-  staging|production) ;;
-  *) echo "Unknown deployment environment" >&2; exit 1 ;;
-esac
-# Expand HOME on the target as the deployment user.
-remote_root="\$HOME/campus-resource-${deployment_environment}"
-if [[ "${1:-}" == --rollback ]]; then
-  # The controller is archived from checked-out main. Only its Compose release and
-  # immutable image record come from the historical deployment.
-  controller="$remote_root/rollback-controllers/$GITHUB_SHA"
-  ssh "${ssh_options[@]}" "$ssh_target" "umask 077 && mkdir -p \"$controller\""
-  git archive --format=tar HEAD scripts/deploy-rollback-images.sh scripts/activate-staging.sh \
-    scripts/pull-staging-images.sh docker/staging-postgres-image.txt |
-    ssh "${ssh_options[@]}" "$ssh_target" "tar -xf - -C \"$controller\""
-  printf '%s\n' "$STAGING_REGISTRY_TOKEN" |
-    ssh "${ssh_options[@]}" "$ssh_target" \
-      "bash \"$controller/scripts/deploy-rollback-images.sh\" \"$target_sha\" \"$2\" \"$STAGING_REGISTRY_USER\" \"$GITHUB_REPOSITORY\""
-  exit
-fi
+deployment_environment=staging
+remote_root='$HOME/campus-resource-staging'
 
 verify_demo_login() {
   local compose
@@ -125,11 +76,7 @@ if [[ "$current_sha" =~ ^[0-9a-f]{40}$ ]] &&
    git merge-base --is-ancestor "$GITHUB_SHA" "$current_sha"; then
   if ssh "${ssh_options[@]}" "$ssh_target" \
        "DEPLOY_ENVIRONMENT=$deployment_environment bash \"$remote_root/current/scripts/activate-staging.sh\" \"$current_sha\" --check"; then
-    if [[ "$deployment_environment" == production && "$current_sha" == "$GITHUB_SHA" ]]; then
-      ssh "${ssh_options[@]}" "$ssh_target" \
-        "test -s \"$remote_root/releases/$GITHUB_SHA/images.env\" && grep -Eq '^[^ ]+ $GITHUB_SHA$' \"$remote_root/deployments.log\" ||
-         { echo 'The active production revision lacks a successful deployment record and immutable image manifest' >&2; exit 1; }"
-    elif [[ "$deployment_environment" == staging && "$current_sha" == "$GITHUB_SHA" ]]; then
+    if [[ "$current_sha" == "$GITHUB_SHA" ]]; then
       verify_demo_login
     elif [[ "$current_sha" != "$GITHUB_SHA" && -n "${GITHUB_OUTPUT:-}" ]]; then
       printf 'superseded=true\n' >> "$GITHUB_OUTPUT"
@@ -146,27 +93,8 @@ ssh "${ssh_options[@]}" "$ssh_target" \
   "mkdir -p \"$remote_root/releases/$GITHUB_SHA\""
 git archive --format=tar HEAD | ssh "${ssh_options[@]}" "$ssh_target" \
   "tar -xf - -C \"$remote_root/releases/$GITHUB_SHA\""
-if [[ "${1:-}" == --build-on-dev ]]; then
-  ssh "${ssh_options[@]}" "$ssh_target" \
+ssh "${ssh_options[@]}" "$ssh_target" \
     "cd \"$remote_root/releases/$GITHUB_SHA\" && bash scripts/build-dev-images.sh \"$GITHUB_SHA\""
-else
-  already_current=false
-  if [[ "$current_sha" == "$GITHUB_SHA" ]]; then already_current=true; fi
-  printf 'API_IMAGE=%s\nWEB_IMAGE=%s\nPOSTGRES_IMAGE=%s\n' \
-    "$STAGING_API_IMAGE" "$STAGING_WEB_IMAGE" "$STAGING_POSTGRES_IMAGE" |
-    ssh "${ssh_options[@]}" "$ssh_target" \
-      "set -eu; cd \"$remote_root/releases/$GITHUB_SHA\"; umask 077; tmp=\$(mktemp .images.XXXXXXXX); trap 'rm -f \"\$tmp\"' EXIT; cat > \"\$tmp\";
-       if test -f images.env; then
-         cmp -s \"\$tmp\" images.env || { echo 'Image digests differ from the immutable record for this commit' >&2; exit 1; }
-       elif $already_current || { test -f \"$remote_root/deployments.log\" && grep -Eq '^[^ ]+ $GITHUB_SHA$' \"$remote_root/deployments.log\"; }; then
-         echo 'The recorded production image manifest is missing; restore it from the original publication' >&2; exit 1;
-       else mv \"\$tmp\" images.env; fi"
-  printf '%s\n' "$STAGING_REGISTRY_TOKEN" |
-    ssh "${ssh_options[@]}" "$ssh_target" \
-      "bash \"$remote_root/releases/$GITHUB_SHA/scripts/pull-staging-images.sh\" \"$GITHUB_SHA\" \"$STAGING_REGISTRY_USER\" \"$STAGING_API_IMAGE\" \"$STAGING_WEB_IMAGE\" \"$STAGING_POSTGRES_IMAGE\""
-fi
 ssh "${ssh_options[@]}" "$ssh_target" \
   "DEPLOY_ENVIRONMENT=$deployment_environment bash \"$remote_root/releases/$GITHUB_SHA/scripts/activate-staging.sh\" \"$GITHUB_SHA\""
-if [[ "$deployment_environment" == staging && "${1:-}" == --build-on-dev ]]; then
-  verify_demo_login
-fi
+verify_demo_login

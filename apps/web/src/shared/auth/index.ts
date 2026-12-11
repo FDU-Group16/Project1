@@ -16,12 +16,19 @@ export function restoreIdentity() {
   })();
   return restorePromise;
 }
-export async function login(account: string, password: string) {
-  const result = await request<Session>('d', '/api/v1/auth/login', { method: 'POST', body: jsonBody({ username: account, password }) });
+export async function login(account: string, password: string, signal?: AbortSignal) {
+  const result = await request<Session>('d', '/api/v1/auth/login', { method: 'POST', body: jsonBody({ username: account, password }), signal });
+  signal?.throwIfAborted();
   if (!result.accessToken || !result.user?.id || !Array.isArray(result.user.permissions) || Date.parse(result.expiresAt) <= Date.now() || !Number.isFinite(Date.parse(result.expiresAt))) throw new Error('Invalid session response');
   setSession({ accessToken: result.accessToken, expiresAt: result.expiresAt, user: result.user });
 }
-export async function logout() {
-  try { if (auth.session) await request('d', '/api/v1/auth/logout', { method: 'POST' }); }
-  finally { clearSession(); }
+export async function logout(options: { requireRevocation?: boolean } = {}) {
+  const epoch = auth.epoch;
+  let revoked = false;
+  try {
+    if (auth.session) await request('d', '/api/v1/auth/logout', { method: 'POST' });
+    revoked = true;
+  } finally {
+    if (epoch === auth.epoch && (revoked || !options.requireRevocation)) clearSession();
+  }
 }

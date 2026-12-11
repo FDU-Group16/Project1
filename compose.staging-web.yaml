@@ -1,0 +1,29 @@
+# Only the develop deployment adds this overlay for the exact checked-out release.
+services:
+  web:
+    volumes:
+      - type: bind
+        source: ./.staging-web/site
+        target: /usr/share/nginx/html
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ./docker/staging-picker/routes.conf
+        target: /etc/nginx/project1/staging-routes/picker.conf
+        read_only: true
+        bind:
+          create_host_path: false
+  d-api:
+    environment:
+      APP_ENV: staging
+      APP_MODULE: staging_picker:app
+      PYTHONPATH: /opt/staging-picker:/workspace
+      STAGING_PICKER_ORIGIN: ${STAGING_PICKER_ORIGIN:-http://127.0.0.1:18110}
+    volumes:
+      - type: bind
+        source: ./docker/staging-picker/staging_picker.py
+        target: /opt/staging-picker/staging_picker.py
+        read_only: true
+        bind:
+          create_host_path: false

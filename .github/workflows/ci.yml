@@ -44,8 +44,16 @@ jobs:
       - run: bash scripts/check.sh
       - name: Check staging image deployment behavior
         run: python3 scripts/test-staging-images.py
-      - name: Check staging Compose configuration
-        run: DEPLOY_SHA="$GITHUB_SHA" docker compose --env-file .env.example -f compose.staging.yaml config --quiet
+      - name: Check authorized staging role selection
+        run: |
+          docker pull --platform linux/amd64 postgres:18-alpine
+          PYTHONPATH=. uv run --frozen python docker/staging-picker/test_picker.py
+      - name: Validate production and staging Compose configurations
+        env:
+          DEPLOY_SHA: ${{ github.sha }}
+        run: |
+          docker compose --env-file .env.example -f compose.staging.yaml config --quiet
+          docker compose --env-file .env.example -f compose.staging.yaml -f compose.staging-web.yaml config --quiet
       - uses: docker/setup-buildx-action@v4
       - name: Build deployable API image
         uses: docker/build-push-action@v7
@@ -71,3 +79,7 @@ jobs:
           tags: campus-resource-web:ci
           cache-from: type=gha,scope=ci-web,version=2
           cache-to: type=gha,scope=ci-web,mode=max,version=2
+      - name: Verify staging-only test page with the production Web image
+        run: |
+          bash scripts/build-staging-web-overlay.sh "$GITHUB_SHA"
+          bash scripts/test-staging-web-route.sh campus-resource-web:ci .staging-web/site

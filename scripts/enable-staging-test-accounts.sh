@@ -16,6 +16,9 @@ if [[ ! "$sha" =~ ^[0-9a-f]{40}$ || "$release" != "$deployment_root/releases/"* 
   exit 1
 fi
 compose=(docker compose -p campus-resource-staging --env-file "$deployment_root/.env" -f "$release/compose.staging.yaml")
+if [[ -f "$release/compose.staging-web.yaml" ]]; then
+  compose+=(-f "$release/compose.staging-web.yaml")
+fi
 export DEPLOY_SHA="$sha"
 "${compose[@]}" up -d --no-build --pull never postgres </dev/null
 "${compose[@]}" run --rm --no-deps -T --entrypoint python \
