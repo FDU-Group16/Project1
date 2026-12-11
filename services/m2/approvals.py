@@ -267,7 +267,7 @@ def decide_task(
 
         if decision == "approve" and task.level == "DEPT":
             application.status = "PENDING_VENUE"
-            tasks.open_task(conn, application, "VENUE", current_time)
+            venue_task = tasks.open_task(conn, application, "VENUE", current_time)
             tasks.add_event(
                 conn,
                 application,
@@ -304,6 +304,7 @@ def decide_task(
                     "有新的审批待办",
                     f"申请 {code_label} 已通过院系审批，请及时进行场地审批。",
                     current_time,
+                    link=f"/m2/tasks/{venue_task.id}",
                 )
         elif decision == "approve" and task.level == "VENUE":
             application.status = "APPROVED"

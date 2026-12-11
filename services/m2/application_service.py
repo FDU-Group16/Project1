@@ -79,6 +79,17 @@ def validate(data, room, user, now):
         raise Problem(422, "VALIDATION_FAILED", "attendeeCount 超过教室容量")
 
 
+def timeline_entry(event):
+    label = event.type
+    if label in {"APPROVAL_APPROVED", "APPROVAL_REJECTED", "APPLICATION_EXPIRED"}:
+        level = {"DEPT": "院系审批", "VENUE": "场地审批"}.get(event.detail.get("level"), "审批")
+        outcome = {"APPROVAL_APPROVED": "通过", "APPROVAL_REJECTED": "驳回",
+                   "APPLICATION_EXPIRED": "超时撤销"}[event.type]
+        label = level + outcome
+    return dict(label=label, occurredAt=utc_text(event.created_at), actorName=event.actor_name,
+                message=event.detail.get("reason") or event.detail.get("comment") or "")
+
+
 def lock(conn, key):
     conn.execute(text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"), {"key": key})
 
@@ -211,18 +222,21 @@ class Applications:
                                       {"提交申请": 0, "教室已预占": 1, "教室预占失败": 1, "撤回申请": 3,
                                        "座位已释放": 4, "座位释放失败": 4}, value=ApplicationEvent.type, else_=2),
                                       ApplicationEvent.id))
-            result["timeline"] = [dict(label=e.type, occurredAt=utc_text(e.created_at), actorName=e.actor_name,
-                                       message=e.detail.get("reason", e.detail.get("comment", ""))) for e in events]
+            result["timeline"] = [timeline_entry(event) for event in events]
             return result
 
     def withdraw(self, user, uid, data):
         with self.factory.begin() as conn:
+            # Approval decisions and expiry also lock the pending task before its application.
+            pending_task = conn.scalar(select(ApprovalTask.id).where(
+                ApprovalTask.application_id == uid, ApprovalTask.status == "PENDING"
+            ).with_for_update())
             app = conn.get(Application, uid, with_for_update=True)
             if not app or not app.status:
                 raise Problem(404, "NOT_FOUND", "申请不存在")
             if app.applicant_id != user.id:
                 raise Problem(403, "PERMISSION_DENIED", "仅申请人可撤回")
-            if app.version != data.version or app.status not in PENDING[1:]:
+            if pending_task is None or app.version != data.version or app.status not in PENDING[1:]:
                 raise Problem(409, "NOT_WITHDRAWABLE", "当前申请状态已变化，无法撤回")
             now = self.clock()
             app.version += 1

@@ -7,6 +7,7 @@ from datetime import UTC, datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
+from time import monotonic, sleep
 from threading import Thread
 import unittest
 from unittest.mock import patch
@@ -14,9 +15,10 @@ from urllib.parse import parse_qs, urlparse
 from uuid import uuid4
 
 from fastapi.testclient import TestClient
-from sqlalchemy import delete, select
+from sqlalchemy import delete, select, text
 
 from services.m2 import approvals, tasks
+from services.m2.application_service import Applications, WithdrawInput
 from services.m2.clients import User
 from services.m2.main import app
 from services.m2.models import Application, ApplicationEvent, ApprovalTask, Outbox
@@ -288,6 +290,14 @@ class ApprovalPostgresTests(unittest.TestCase):
         self.assertEqual(len(venue_tasks), 1)
         venue_task_id = venue_tasks[0]["id"]
 
+        with self.factory.begin() as conn:
+            notices = conn.scalars(select(Outbox).where(
+                Outbox.application_id == app_id, Outbox.kind == "NOTIFICATION"
+            )).all()
+            links = {row.payload["recipientId"]: row.payload["link"] for row in notices}
+            self.assertEqual(links["u-venue-admin"], f"/m2/tasks/{venue_task_id}")
+            self.assertEqual(links["u-teacher-cs"], f"/m2/applications/{app_id}")
+
         # M2-05-AC1: venue-admin approves -> APPROVED, M1 remains HELD (no release outbox).
         with patch.object(approvals, "utcnow", return_value=t0 + timedelta(hours=2)):
             res_l2 = self.client.post(
@@ -363,6 +373,54 @@ class ApprovalPostgresTests(unittest.TestCase):
             results = list(pool.map(run, [u1, u2]))
         self.assertEqual(results.count(200), 1, results)
         self.assertEqual(results.count((409, "TASK_ALREADY_HANDLED")), 1, results)
+
+    def _wait_for_blocked_session(self, blocker_pid, table):
+        sql = text("""SELECT pid FROM pg_stat_activity
+                      WHERE datname = current_database()
+                        AND :blocker = ANY(pg_blocking_pids(pid))
+                        AND position(:table in query) > 0""")
+        deadline = monotonic() + 5
+        with self.engine.connect().execution_options(isolation_level="AUTOCOMMIT") as monitor:
+            while monotonic() < deadline:
+                pid = monitor.scalar(sql, {"blocker": blocker_pid, "table": table})
+                if pid:
+                    return pid
+                sleep(0.02)
+        self.fail(f"Timed out waiting for a blocked operation on {table}")
+
+    def _withdraw_race(self, *, expire):
+        app_id, task_id, deadline = self._seed_pending_dept()
+        owner = User(**_DirectoryFixtureHandler.USERS["tok-teacher-cs"])
+        approver = User(**_DirectoryFixtureHandler.USERS["tok-approver-cs"])
+        service = Applications(self.factory, None)
+        # Hold the parent briefly so the real approval/worker transaction owns the task.
+        # Observe both waits in PostgreSQL before letting that transaction finish.
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            with self.factory.begin() as gate:
+                gate.get(Application, app_id, with_for_update=True)
+                gate_pid = gate.scalar(text("SELECT pg_backend_pid()"))
+                if expire:
+                    winner = pool.submit(approvals.expire_due_tasks, deadline, session_factory=self.factory)
+                else:
+                    winner = pool.submit(approvals.decide_task, self.factory, None, approver, task_id,
+                                         decision="approve", version=1, note=None, now=deadline-timedelta(hours=1))
+                winner_pid = self._wait_for_blocked_session(gate_pid, "m2.applications")
+                withdrawal = pool.submit(service.withdraw, owner, app_id, WithdrawInput(version=1))
+                self._wait_for_blocked_session(winner_pid, "m2.approval_tasks")
+            winner.result(timeout=10)
+            with self.assertRaises(Problem) as caught:
+                withdrawal.result(timeout=10)
+        self.assertEqual((caught.exception.status, caught.exception.code), (409, "NOT_WITHDRAWABLE"))
+        with self.factory.begin() as conn:
+            application = conn.get(Application, app_id)
+            self.assertEqual(application.status, "EXPIRED" if expire else "PENDING_VENUE")
+            self.assertEqual(application.version, 2)
+
+    def test_M2_06_R3_withdraw_racing_approval(self):
+        self._withdraw_race(expire=False)
+
+    def test_M2_06_R3_withdraw_racing_expiry(self):
+        self._withdraw_race(expire=True)
 
     def test_M2_04_AC5_M2_05_AC2_reject_enqueues_m1_release(self):
         t0 = datetime(2026, 12, 20, 10, 0, tzinfo=UTC)
