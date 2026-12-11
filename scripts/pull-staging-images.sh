@@ -30,7 +30,7 @@ IFS= read -r registry_token
 : "${registry_token:?Registry token is required on stdin}"
 if (( ${#missing_images[@]} > 0 )); then
   umask 077
-  registry_config="$(mktemp -d)"
+  registry_config="$(mktemp -d "${TMPDIR:-/tmp}/project1-registry.XXXXXXXX")"
   trap 'rm -rf -- "$registry_config"' EXIT
   trap 'exit 129' HUP
   trap 'exit 130' INT

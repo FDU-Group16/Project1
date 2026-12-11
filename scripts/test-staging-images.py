@@ -22,6 +22,7 @@ TOKEN = "fixture-token-must-stay-on-stdin"
 
 
 FAKE_SYSTEM = r'''import fcntl
+import subprocess
 import json
 import os
 from pathlib import Path
@@ -81,9 +82,22 @@ if program == "docker":
     if args[:1] == ["push"]:
         state["registry"][args[1]] = state["published_digest"]
         finish()
-    if args[:1] in (["info"], ["compose"]):
+    if args[:1] == ["compose"]:
+        entry["app_env"] = os.environ.get("D_APP_ENV")
+        entry["test_accounts"] = os.environ.get("D_TEST_ACCOUNTS_ENABLED")
+        if "exec" in args and "d-api" in args:
+            passed = subprocess.run(args[args.index("d-api") + 1:],
+                                    env=state["running_environment"]).returncode
+            finish(passed)
+        if "port" in args:
+            finish(output="127.0.0.1:8080")
+        finish()
+    if args[:1] == ["info"]:
         finish()
     finish(99, "unexpected Docker operation: " + repr(args))
+
+if program == "curl":
+    finish()
 
 if program == "git":
     if args == ["rev-parse", "HEAD"]:
@@ -128,7 +142,7 @@ class StagingImagesTest(unittest.TestCase):
                           self.home / ".ssh", self.tmp):
             directory.mkdir(parents=True)
         for name in ("publish-staging-postgres.sh", "pull-staging-images.sh",
-                     "deploy-staging-upload.sh"):
+                     "deploy-staging-upload.sh", "init-staging-env.sh", "activate-staging.sh"):
             source = ROOT / "scripts" / name
             if source.exists():
                 shutil.copyfile(source, self.repo / "scripts" / name)
@@ -139,7 +153,7 @@ class StagingImagesTest(unittest.TestCase):
             shutil.copyfile(ROOT / name, self.repo / name)
         for name in ("staging_key", "known_hosts"):
             (self.home / ".ssh" / name).write_text("fixture\n")
-        for name in ("docker", "git", "ssh"):
+        for name in ("docker", "git", "ssh", "curl"):
             executable = self.bin / name
             executable.write_text(f"#!{sys.executable}\n" + FAKE_SYSTEM)
             executable.chmod(0o755)
@@ -194,7 +208,7 @@ class StagingImagesTest(unittest.TestCase):
         configs = {call["config"] for call in self.docker_calls() if call["config"]}
         self.assertEqual(len(configs), 1)
         config = Path(configs.pop())
-        self.assertTrue(str(config).startswith(str(self.tmp) + os.sep))
+        self.assertEqual(config.parent.resolve(), self.tmp.resolve())
         self.assertFalse(config.exists(), "temporary Docker credentials survived the script")
         self.assertEqual(list(self.tmp.iterdir()), [])
 
@@ -292,6 +306,45 @@ class StagingImagesTest(unittest.TestCase):
         self.assertTrue(pulls[0]["token_via_stdin"])
         self.assertIn("activate-staging.sh", ssh_calls[-1]["args"][-1])
         self.assertLess(ssh_calls.index(pulls[0]), len(ssh_calls) - 1)
+
+    def test_production_upload_targets_its_own_release(self) -> None:
+        self.env["DEPLOY_ENVIRONMENT"] = "production"
+        self.assert_success(self.run_script("deploy-staging-upload.sh"))
+        commands = [call["args"][-1] for call in self.state["calls"] if call["program"] == "ssh"]
+        self.assertNotIn("campus-resource-staging", " ".join(commands))
+        self.assertIn("campus-resource-production/current", commands[0])
+        self.assertIn("DEPLOY_ENVIRONMENT=production", commands[-1])
+        self.assertIn(f"campus-resource-production/releases/{SHA}/", commands[-1])
+
+    def test_production_check_rejects_running_test_accounts(self) -> None:
+        self.assert_success(self.run_script("init-staging-env.sh"))
+        staging_env = self.home / "campus-resource-staging" / ".env"
+        original = staging_env.read_bytes()
+        self.env.update(DEPLOY_ENVIRONMENT="production", D_APP_ENV="staging",
+                        D_TEST_ACCOUNTS_ENABLED="1")
+        self.assert_success(self.run_script("init-staging-env.sh"))
+        production = self.home / "campus-resource-production"
+        self.assertTrue((production / ".env").is_file())
+        self.assertEqual(staging_env.read_bytes(), original)
+        release = production / "releases" / SHA
+        release.mkdir()
+        shutil.copyfile(ROOT / "compose.staging.yaml", release / "compose.staging.yaml")
+        for running_env, flag, expected in (("production", "0", True), ("production", "1", False),
+                                            ("staging", "0", False)):
+            with self.subTest(running_env=running_env, flag=flag):
+                self.state["running_environment"] = {"APP_ENV": running_env,
+                                                     "D_TEST_ACCOUNTS_ENABLED": flag}
+                self.state["calls"] = []
+                self.save_state()
+                result = self.run_script("activate-staging.sh", SHA, "--check")
+                self.assertEqual(result.returncode == 0, expected, result.stderr)
+                calls = self.docker_calls("compose")
+                self.assertTrue(calls)
+                for call in calls:
+                    self.assertIn("campus-resource-production", call["args"])
+                    self.assertEqual(call["app_env"], "production")
+                    self.assertEqual(call["test_accounts"], "0")
+                    self.assertIn(str((production / ".env").resolve()), call["args"])
 
     def test_upload_failed_remote_pull_does_not_activate(self) -> None:
         self.state["remote_pull_failure"] = True
