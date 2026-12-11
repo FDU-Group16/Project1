@@ -36,10 +36,15 @@ def provision_m2_disposable_database(*, admin_url, port):
         conn.execute(sql.SQL('CREATE ROLE m2_a_test LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE PASSWORD {}')
                      .format(sql.Literal(password)))
         conn.execute('CREATE DATABASE m2_a_test OWNER m2_a_test')
+        # PostgreSQL reports its container-side socket, not the published host port.
+        server_endpoint = conn.execute(
+            "SELECT host(inet_server_addr()) || ':' || inet_server_port()"
+        ).fetchone()[0]
     return {
         'M2_TEST_DATABASE_URL': f'postgresql+psycopg://m2_a_test:{password}@127.0.0.1:{port}/m2_a_test',
         'M2_TEST_DATABASE_CONFIRM': 'm2_a_test',
         'M2_TEST_DATABASE_PORT': str(port),
+        'M2_TEST_SERVER_ENDPOINT': server_endpoint or f'127.0.0.1:{port}',
     }
 
 
@@ -51,6 +56,7 @@ def main():
     container = None
     try:
         if args.external:
+            env.pop('M2_TEST_SERVER_ENDPOINT', None)  # External databases must match their loopback URL.
             for service in ('M1', 'D', 'M3'):
                 env[f'{service}_DATABASE_URL'] = env[f'TEST_{service}_DATABASE_URL']
             for key in ('M2_TEST_DATABASE_URL', 'M2_TEST_DATABASE_CONFIRM', 'M2_TEST_DATABASE_PORT'):
