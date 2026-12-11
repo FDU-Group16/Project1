@@ -137,7 +137,11 @@ class AuditEventCreate(BaseModel):
         return _optional_text(value, "traceId", 128)
 
 
-def validate_event(event: AuditEventCreate | dict[str, Any]) -> AuditEventCreate:
+def validate_event(
+    event: AuditEventCreate | dict[str, Any],
+    *,
+    expected_source: str | None = None,
+) -> AuditEventCreate:
     if isinstance(event, AuditEventCreate):
         parsed = event
     elif isinstance(event, dict):
@@ -148,6 +152,13 @@ def validate_event(event: AuditEventCreate | dict[str, Any]) -> AuditEventCreate
             raise Problem(422, "INVALID_REQUEST", f"Invalid fields: {fields}") from exc
     else:
         raise Problem(422, "INVALID_REQUEST", "Audit event must be an object")
+
+    if expected_source is not None and parsed.sourceSystem != expected_source:
+        raise Problem(
+            403,
+            "SOURCE_SYSTEM_MISMATCH",
+            f"服务调用方 {expected_source} 不能写入来源为 {parsed.sourceSystem} 的审计事件",
+        )
 
     try:
         serialized = json.dumps(parsed.detail, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
@@ -218,13 +229,18 @@ def serialize_row(row: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def record_with_status(conn, event: AuditEventCreate | dict[str, Any]) -> tuple[dict[str, str], bool]:
+def record_with_status(
+    conn,
+    event: AuditEventCreate | dict[str, Any],
+    *,
+    expected_source: str | None = None,
+) -> tuple[dict[str, str], bool]:
     """Insert an audit event in the caller's transaction.
 
     Returns (ack_payload, created). Raises Problem(409, "AUDIT_EVENT_CONFLICT", ...)
     if the same eventId already exists with different content.
     """
-    parsed = validate_event(event)
+    parsed = validate_event(event, expected_source=expected_source)
     inserted = conn.execute(
         """
         INSERT INTO audit_events (
