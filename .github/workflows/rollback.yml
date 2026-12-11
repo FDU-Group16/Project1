@@ -10,7 +10,6 @@ on:
 
 permissions:
   contents: read
-  packages: read
   actions: read
 
 jobs:
@@ -48,6 +47,4 @@ jobs:
           STAGING_SSH_HOST: ${{ secrets.PRODUCTION_SSH_HOST }}
           STAGING_SSH_PORT: ${{ secrets.PRODUCTION_SSH_PORT }}
           STAGING_SSH_USER: ${{ secrets.PRODUCTION_SSH_USER }}
-          STAGING_REGISTRY_USER: ${{ github.actor }}
-          STAGING_REGISTRY_TOKEN: ${{ github.token }}
-        run: bash scripts/deploy-staging-upload.sh --rollback "$TARGET_TAG"
+        run: bash scripts/deploy-offline-release.sh rollback "$GITHUB_SHA" "$TARGET_TAG"

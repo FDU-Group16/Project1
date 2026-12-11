@@ -87,8 +87,11 @@ if program == "docker":
         finish(1 if state.get("login_failure") else 0, "Login Succeeded")
     if args[:2] == ["image", "inspect"]:
         ref = args[-1]
-        if ref not in state["local"]:
+        known_ids = {image_id(local_ref) for local_ref in state["local"]}
+        if ref not in state["local"] and ref not in known_ids:
             finish(1)
+        if "--format" in args and ref in known_ids:
+            finish(output=ref)
         if "--format" in args:
             finish(output=state.get("invalid_id", {}).get(ref, image_id(ref)))
         finish()
@@ -188,7 +191,7 @@ class StagingImagesTest(unittest.TestCase):
                           self.home / ".ssh", self.tmp):
             directory.mkdir(parents=True)
         for name in ("publish-staging-postgres.sh", "pull-staging-images.sh", "build-dev-images.sh",
-                     "deploy-staging-upload.sh", "deploy-rollback-images.sh", "init-staging-env.sh", "activate-staging.sh"):
+                     "production-bundle.py", "deploy-staging-upload.sh", "deploy-rollback-images.sh", "init-staging-env.sh", "activate-staging.sh"):
             source = ROOT / "scripts" / name
             if source.exists():
                 shutil.copyfile(source, self.repo / "scripts" / name)
@@ -455,7 +458,7 @@ class StagingImagesTest(unittest.TestCase):
         self.state |= {"current_sha": "b" * 40, "current_known": True,
                        "is_ancestor": True, "healthy": True}
         self.save_state()
-        self.assert_success(self.run_script("deploy-staging-upload.sh"))
+        self.assert_success(self.run_script("deploy-staging-upload.sh", "--build-on-dev"))
         ssh_commands = [call["args"][-1] for call in self.state["calls"]
                         if call["program"] == "ssh"]
         self.assertEqual(len(ssh_commands), 2)
@@ -464,30 +467,10 @@ class StagingImagesTest(unittest.TestCase):
                              for call in self.state["calls"]))
         self.assertEqual([call["args"][0] for call in self.docker_calls()], ["compose"])
 
-    def test_upload_passes_only_sources_and_digests_before_activation(self) -> None:
-        self.assert_success(self.run_script("deploy-staging-upload.sh"))
-        self.assertEqual([call["args"][0] for call in self.docker_calls()], ["compose"])
-        ssh_calls = [call for call in self.state["calls"] if call["program"] == "ssh"]
-        archive_calls = [call for call in ssh_calls if "tar -xf" in call["args"][-1]]
-        self.assertEqual(len(archive_calls), 1)
-        self.assertTrue(archive_calls[0]["archive_received"])
-        image_records = [call["images_env"] for call in ssh_calls if "images_env" in call]
-        self.assertEqual(image_records,
-                         [f"API_IMAGE={API}\nWEB_IMAGE={WEB}\nPOSTGRES_IMAGE={POSTGRES}\n"])
-        pulls = [call for call in ssh_calls if "pull-staging-images.sh" in call["args"][-1]]
-        self.assertEqual(len(pulls), 1)
-        self.assertTrue(pulls[0]["token_via_stdin"])
-        self.assertIn("activate-staging.sh", ssh_calls[-1]["args"][-1])
-        self.assertLess(ssh_calls.index(pulls[0]), len(ssh_calls) - 1)
-
-    def test_production_upload_targets_its_own_release(self) -> None:
+    def test_production_cannot_use_the_staging_upload(self):
         self.env["DEPLOY_ENVIRONMENT"] = "production"
-        self.assert_success(self.run_script("deploy-staging-upload.sh"))
-        commands = [call["args"][-1] for call in self.state["calls"] if call["program"] == "ssh"]
-        self.assertNotIn("campus-resource-staging", " ".join(commands))
-        self.assertIn("campus-resource-production/current", commands[0])
-        self.assertIn("DEPLOY_ENVIRONMENT=production", commands[-1])
-        self.assertIn(f"campus-resource-production/releases/{SHA}/", commands[-1])
+        self.assertNotEqual(self.run_script("deploy-staging-upload.sh", "--build-on-dev").returncode, 0)
+        self.assertFalse(any(call["program"] == "ssh" for call in self.state["calls"]))
 
     def test_new_environment_web_port_defaults_to_80_and_allows_an_override(self) -> None:
         self.env.pop("STAGING_WEB_PORT", None)
@@ -578,7 +561,10 @@ class StagingImagesTest(unittest.TestCase):
                 self.assertEqual(values["POSTGRES_PASSWORD"], "existing-synthetic-password")
                 self.assertTrue(values["D_M2_TOKEN"])
                 calls = [call["args"] for call in self.docker_calls("compose")]
-                self.assertEqual(calls[-1][-4:], ["pull", "--policy", "missing", "mailpit"])
+                if environment == "staging":
+                    self.assertEqual(calls[-1][-4:], ["pull", "--policy", "missing", "mailpit"])
+                else:
+                    self.assertFalse(any("pull" in args for args in calls))
                 self.assertFalse(any("up" in args or "down" in args for args in calls))
                 self.assertEqual((root / "current").resolve(), previous.resolve())
                 self.assertFalse((root / ".current-next").exists())
@@ -598,6 +584,7 @@ class StagingImagesTest(unittest.TestCase):
         if not current.exists():
             current.symlink_to(root / "releases" / ("b" * 40))
         self.state["running_environment"] = {"APP_ENV": "production", "D_TEST_ACCOUNTS_ENABLED": "0"}
+        self.state["local"].append("axllent/mailpit:v1.34.1")
         self.state["calls"] = []
         self.save_state()
         return root
@@ -660,17 +647,15 @@ class StagingImagesTest(unittest.TestCase):
             with self.subTest(recorded_sha=recorded_sha, manifest=manifest):
                 log.write_text(f"2026-12-11T01:00:00Z {recorded_sha}\n")
                 images.write_text(manifest)
-                result = self.run_script("deploy-rollback-images.sh", SHA, "v1.0.0", "fixture-user",
-                                         "example/campus", stdin=TOKEN + "\n")
+                result = self.run_script("deploy-rollback-images.sh", SHA, "v1.0.0", "example/campus")
                 self.assertNotEqual(result.returncode, 0)
                 self.assertEqual(self.docker_calls(), [])
                 self.assertEqual((root / "current").resolve(), previous)
 
         images.write_text(record)
-        self.state.update(api_version="v1.0.0", local=[API, WEB, POSTGRES])
+        self.state.update(api_version="v1.0.0", local=[API, WEB, POSTGRES, "axllent/mailpit:v1.34.1"])
         self.save_state()
-        result = self.run_script("deploy-rollback-images.sh", SHA, "v1.0.0", "fixture-user",
-                                 "example/campus", stdin=TOKEN + "\n")
+        result = self.run_script("deploy-rollback-images.sh", SHA, "v1.0.0", "example/campus")
         self.assert_success(result)
         self.assertEqual((root / "current").resolve().name, SHA)
         self.assertFalse(any("run" in call["args"] for call in self.docker_calls("compose")))
@@ -678,16 +663,6 @@ class StagingImagesTest(unittest.TestCase):
                         for arg in call["args"] if arg.endswith("/version")}
         self.assertEqual(version_urls, {f"http://127.0.0.1:{port}/version"
                                         for port in (3101, 3102, 3103, 3104)})
-
-    def test_upload_failed_remote_pull_does_not_activate(self) -> None:
-        self.state["remote_pull_failure"] = True
-        self.save_state()
-        self.assertNotEqual(self.run_script("deploy-staging-upload.sh").returncode, 0)
-        commands = [call["args"][-1] for call in self.state["calls"]
-                    if call["program"] == "ssh"]
-        self.assertTrue(any("pull-staging-images.sh" in command for command in commands))
-        self.assertFalse(any("activate-staging.sh" in command for command in commands))
-
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

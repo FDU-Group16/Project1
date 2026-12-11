@@ -1,0 +1,83 @@
+name: Build main images on dev
+run-name: Build production bundle for main run ${{ inputs.parent_run }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      parent_run:
+        description: Validated main Deployment run ID
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  actions: read
+  pull-requests: read
+
+jobs:
+  build:
+    if: github.ref == 'refs/heads/develop'
+    runs-on: ubuntu-latest
+    environment: staging
+    timeout-minutes: 55
+    steps:
+      - name: Resolve the main run that requested this build
+        id: source
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PARENT: ${{ inputs.parent_run }}
+        run: |
+          [[ "$PARENT" =~ ^[1-9][0-9]*$ ]]
+          info=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$PARENT")
+          sha=$(jq -er --arg repo "$GITHUB_REPOSITORY" '
+            select(.event=="push" and .head_branch=="main" and .status=="in_progress"
+              and (.path | split("@")[0])==".github/workflows/deploy-staging.yml" and .head_repository.full_name==$repo)
+            | .head_sha | select(test("^[0-9a-f]{40}$"))' <<< "$info")
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ steps.source.outputs.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Confirm main ancestry and choose the release version
+        id: version
+        env:
+          SHA: ${{ steps.source.outputs.sha }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          test "$(git rev-parse HEAD)" = "$SHA"
+          git merge-base --is-ancestor "$SHA" refs/remotes/origin/main
+          version=$(git tag --points-at "$SHA" --sort=-version:refname | grep -Ex 'v[0-9]+\.[0-9]+\.[0-9]+' | head -1 || true)
+          if [[ -z "$version" ]]; then
+            title=$(gh api "repos/$GITHUB_REPOSITORY/commits/$SHA/pulls" | jq -r --arg s "$SHA" '[.[]|select(.merged_at and .base.ref=="main" and .merge_commit_sha==$s)][0].title // ""')
+            release='^release\(infra\): (v[0-9]+\.[0-9]+\.[0-9]+) \['
+            version=dev
+            if [[ "$title" =~ $release ]]; then version="${BASH_REMATCH[1]}"; fi
+          fi
+          echo "value=$version" >> "$GITHUB_OUTPUT"
+      - name: Prepare dev SSH connection
+        env:
+          SSH_KEY: ${{ secrets.STAGING_SSH_PRIVATE_KEY }}
+          SSH_HOSTS: ${{ secrets.STAGING_SSH_KNOWN_HOSTS }}
+        run: |
+          set -eu
+          : "${SSH_KEY:?}" "${SSH_HOSTS:?}"
+          umask 077
+          install -d -m 700 "$HOME/.ssh"
+          printf '%s\n' "$SSH_KEY" > "$HOME/.ssh/staging_key"
+          printf '%s\n' "$SSH_HOSTS" > "$HOME/.ssh/known_hosts"
+      - name: Build exact main SHA on dev and export its images
+        env:
+          SHA: ${{ steps.source.outputs.sha }}
+          VERSION: ${{ steps.version.outputs.value }}
+          STAGING_SSH_HOST: ${{ secrets.STAGING_SSH_HOST }}
+          STAGING_SSH_USER: ${{ secrets.STAGING_SSH_USER }}
+          STAGING_SSH_PORT: ${{ secrets.STAGING_SSH_PORT }}
+        run: bash scripts/deploy-offline-release.sh build "$SHA" "$VERSION" "$RUNNER_TEMP/release"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: production-${{ steps.source.outputs.sha }}
+          path: ${{ runner.temp }}/release/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14

@@ -71,3 +71,7 @@ jobs:
           tags: campus-resource-web:ci
           cache-from: type=gha,scope=ci-web,version=2
           cache-to: type=gha,scope=ci-web,mode=max,version=2
+      - name: Verify staging-only test page with the production Web image
+        run: |
+          bash scripts/build-staging-web-overlay.sh "$GITHUB_SHA"
+          bash scripts/test-staging-web-route.sh campus-resource-web:ci .staging-web/site

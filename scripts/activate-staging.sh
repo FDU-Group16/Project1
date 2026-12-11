@@ -52,7 +52,14 @@ fi
 compose_for() {
   local source_dir="$1"
   shift
-  DEPLOY_SHA="${source_dir##*/}" docker compose -p "$project" --env-file "$env_file" -f "$source_dir/compose.staging.yaml" "$@"
+  local files=(-f "$source_dir/compose.staging.yaml")
+  local mailpit="axllent/mailpit:v1.34.1"
+  if [[ "$deployment_environment" == staging && -f "$source_dir/compose.staging-web.yaml" ]]; then
+    files+=(-f "$source_dir/compose.staging-web.yaml")
+  elif [[ "$deployment_environment" == production && -f "$source_dir/release.json" ]]; then
+    mailpit="campus-resource-mailpit:${source_dir##*/}"
+  fi
+  MAILPIT_IMAGE="$mailpit" DEPLOY_SHA="${source_dir##*/}" docker compose -p "$project" --env-file "$env_file" "${files[@]}" "$@"
 }
 
 # Compose can map these container ports to different loopback ports on each host.
@@ -108,7 +115,13 @@ sys.exit(0 if valid else 1)' "${source_dir##*/}" || return 1
   done
   web_address="$(published_address "$source_dir" web 80)" || return 1
   curl --fail --silent --max-time 3 "http://${web_address}/" >/dev/null || return 1
-  if [[ -f "$source_dir/services/m3/export_contract.py" ]]; then
+  if [[ -f "$source_dir/compose.staging-web.yaml" || -f "$source_dir/release.json" ]]; then
+    local expected=404 actual
+    if [[ "$deployment_environment" == staging ]]; then expected=200; fi
+    actual=$(curl --silent --output /dev/null --max-time 3 --write-out '%{http_code}' "http://${web_address}/test") || return 1
+    [[ "$actual" == "$expected" ]] || return 1
+  fi
+  if [[ -f "$source_dir/services/m3/export_contract.py" || -f "$source_dir/release.json" ]]; then
     curl --fail --silent --max-time 3 "http://${web_address}/api/m3/v1/context" >/dev/null || return 1
   fi
 }
@@ -190,7 +203,13 @@ fi
 compose_for "$release" config --quiet
 services="$(compose_for "$release" config --services)"
 if grep -Fxq mailpit <<< "$services"; then
-  compose_for "$release" pull --policy missing mailpit
+  if [[ "$deployment_environment" == staging ]]; then
+    compose_for "$release" pull --policy missing mailpit
+  else
+    mailpit=axllent/mailpit:v1.34.1
+    if [[ -f "$release/release.json" ]]; then mailpit="campus-resource-mailpit:$sha"; fi
+    docker image inspect "$mailpit" >/dev/null || { echo "Missing local production Mailpit image" >&2; exit 1; }
+  fi
 fi
 
 if [[ "$mode" == deploy ]]; then
