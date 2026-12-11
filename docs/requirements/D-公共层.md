@@ -281,9 +281,10 @@
 | D-03-01-R2 | 同一 `eventId`、相同内容重复提交 → 200 返回原结果，不再生成站内信或邮件 | — |
 | D-03-01-R3 | 同一 `eventId`、不同内容 | 409 `NOTIFICATION_EVENT_CONFLICT` |
 | D-03-01-R4 | 收件人不存在或已停用 → 调用方应停止重试 | 422 `RECIPIENT_INVALID` |
-| D-03-01-R5 | `category` 必须在 D-03-05 目录中；`title` 1–60 字；`body` 1–500 字；`link` 只能是站内相对路径；`channels` 默认两个都发 | 422 |
+| D-03-01-R5 | `category` 必须在 D-03-05 目录中（否则 `NOTIFICATION_CATEGORY_UNKNOWN`，CR-001）；`title` 1–60 字；`body` 1–500 字；`link` 只能是站内相对路径；`channels` 默认两个都发 | 422 |
 | D-03-01-R6 | 首次接收返回 202 `{eventId, notificationId, status: "accepted"}`（小写，与 M1 现有确认解析一致）；"已接收"不等于"已送达" | — |
 | D-03-01-R7 | 调用方不得在 `body` 中放签到码、密码、令牌 | 评审检查 |
+| D-03-01-R8 | `sourceSystem` 必须与服务令牌对应的调用方一致，防止一个模块冒充另一个模块发通知（CR-001 增补，2026-12-11） | 403 `SOURCE_SYSTEM_MISMATCH` |
 
 - 验收：D-03-01-AC1 同一 eventId 提交 3 次 → 站内信 1 条、Mailpit 邮件 1 封；AC2 内容不同 → 409；AC3 收件人停用 → 422；AC4 用户令牌调用 → 401。
 
@@ -299,11 +300,11 @@
 | 编号 | 规则 |
 | --- | --- |
 | D-03-03-R1 | `d-worker` 每 10 秒扫描待发邮件，经 SMTP 发到用户 `email`；用户无邮箱则该渠道状态为 `SKIPPED` |
-| D-03-03-R2 | 失败按 1、5、15、60、240 分钟退避重试，最多 5 次，之后 `FAILED` |
+| D-03-03-R2 | 首次发送失败后最多重试 5 次，间隔依次为 1、5、15、60、240 分钟，仍失败则 `FAILED`（CR-001 澄清，2026-12-11） |
 | D-03-03-R3 | 状态：`PENDING → SENT / FAILED / SKIPPED`；记录尝试次数和最后错误摘要（不含 SMTP 凭据） |
-| D-03-03-R4 | worker 重启不重复发送已 `SENT` 的邮件；多个 worker 并行时同一封邮件只发一次（行锁领取） |
+| D-03-03-R4 | worker 重启不重复发送已 `SENT` 的邮件；多个 worker 并行时同一封邮件只发一次（行锁领取加 2 分钟租约）。投递为「至少一次」：进程恰好在发出邮件、写回状态之前退出时，租约到期后会再发一次（CR-001 澄清） |
 
-- 验收：D-03-03-AC1 Mailpit 收到正确的收件人、标题、正文；AC2 停掉 Mailpit → 状态保持 PENDING 并累计重试，恢复后发出；AC3 超过 5 次 → FAILED，可在 D-03-04 页面看到；AC4 发送过程中杀掉 worker 再启动，不重复发送。
+- 验收：D-03-03-AC1 Mailpit 收到正确的收件人、标题、正文；AC2 停掉 Mailpit → 状态保持 PENDING 并累计重试，恢复后发出；AC3 超过 5 次 → FAILED，可在 D-03-04 页面看到；AC4 已 `SENT` 的邮件在 worker 重启后不重发，两个 worker 并行时只发一次。
 
 ### D-03-04 通知投递管理　`P1`（`notification:admin`）
 
@@ -325,6 +326,7 @@
 | M2_SUBMITTED | M2 提交成功 | 申请人 | 申请已提交 |
 | M2_TASK_ASSIGNED | M2 产生审批任务 | 该级审批人池 | 有新的审批待办 |
 | M2_TASK_DUE_SOON（P1） | M2 任务剩 4 小时 | 该级审批人池 | 审批即将超时 |
+| M2_DEPT_APPROVED（CR-001 增补） | M2 一级（院系）审批通过 | 申请人 | 已通过院系审批 |
 | M2_APPROVED | M2 终审通过 | 申请人 | 申请已批准 |
 | M2_REJECTED | M2 驳回 | 申请人 | 申请被驳回 |
 | M2_EXPIRED | M2 超时撤销 | 申请人 | 申请因超时已撤销 |
