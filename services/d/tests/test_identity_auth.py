@@ -105,6 +105,35 @@ class IdentityApiTests(unittest.TestCase):
         self.assertEqual(unknown.content, bad.content)
         self.assertEqual(bad.json()["code"], "AUTH_INVALID_CREDENTIALS")
 
+    def test_D_01_01_AC4_auth_audit_outcomes_and_logout_replay(self):
+        with auth.db.connection() as conn:
+            since = conn.execute("SELECT clock_timestamp() AS t").fetchone()["t"]
+        session = self.login().json()
+        headers = {"Authorization": "Bearer " + session["accessToken"]}
+        for _ in range(2):
+            self.assertEqual(self.client.post("/api/v1/auth/logout", headers=headers).status_code, 204)
+        wrong = secrets.token_urlsafe(24)
+        self.assertEqual(self.login(password=wrong).status_code, 401)
+        self.assertEqual(self.login("unknown").status_code, 401)
+        with auth.db.connection() as conn:
+            conn.execute("UPDATE users SET status='DISABLED' WHERE id='stu-cs-01'")
+        self.assertEqual(self.login().status_code, 401)
+        with auth.db.connection() as conn:
+            rows = conn.execute("""
+                SELECT actor_type, actor_id, target_id, action, result, detail
+                FROM audit_events WHERE source_system='D' AND action IN ('d.auth.login','d.auth.logout')
+                AND received_at >= %s ORDER BY received_at
+            """, (since,)).fetchall()
+        self.assertEqual([(r["action"], r["result"], r["detail"].get("reason")) for r in rows], [
+            ("d.auth.login", "SUCCESS", None), ("d.auth.logout", "SUCCESS", None),
+            ("d.auth.login", "FAILURE", "BAD_PASSWORD"), ("d.auth.login", "FAILURE", "UNKNOWN_USER"),
+            ("d.auth.login", "FAILURE", "DISABLED"),
+        ])
+        self.assertEqual([(r["actor_type"], r["actor_id"]) for r in rows[:2]], [("USER", "stu-cs-01")] * 2)
+        self.assertEqual(rows[-1]["target_id"], session["user"]["id"])
+        for secret in (session["accessToken"], self.password, wrong):
+            self.assertFalse(secret in repr(rows), "An authentication credential reached the audit log")
+
     def test_D_01_01_AC3_AC7_failures_lock_from_fifth_and_unknowns_count(self):
         for _ in range(5):
             self.assertEqual(self.login().status_code, 200)
@@ -112,12 +141,21 @@ class IdentityApiTests(unittest.TestCase):
             self.assertEqual(self.login(password="incorrect").status_code, 401)
             self.assertEqual(self.login("unknown").status_code, 401)
         self.now += timedelta(minutes=14)
+        with auth.db.connection() as conn:
+            since = conn.execute("SELECT clock_timestamp() AS t").fetchone()["t"]
         for user in ("stu-cs-01", "unknown"):
             self.assertEqual(self.login(user, "incorrect").status_code, 401)
             locked = self.login(user)
             self.assertEqual(locked.status_code, 429)
             self.assertEqual(locked.json()["code"], "AUTH_RATE_LIMITED")
             self.assertEqual(locked.headers["Retry-After"], "900")
+        with auth.db.connection() as conn:
+            reasons = conn.execute("""
+                SELECT detail->>'reason' AS reason FROM audit_events
+                WHERE action='d.auth.login' AND result='FAILURE' AND received_at >= %s ORDER BY received_at
+            """, (since,)).fetchall()
+        self.assertEqual([r["reason"] for r in reasons],
+                         ["BAD_PASSWORD", "RATE_LIMITED", "UNKNOWN_USER", "RATE_LIMITED"])
         self.now += timedelta(minutes=15) - timedelta(seconds=1)
         self.assertEqual(self.login().headers["Retry-After"], "1")
         self.now += timedelta(seconds=1)
@@ -129,7 +167,15 @@ class IdentityApiTests(unittest.TestCase):
         self.assertEqual(sorted(statuses), [401] * 5 + [429] * 3)
         for i in range(12):
             self.assertEqual(self.login("unknown" + str(i)).status_code, 401)
+        with auth.db.connection() as conn:
+            since = conn.execute("SELECT clock_timestamp() AS t").fetchone()["t"]
         self.assertEqual(self.login().headers["Retry-After"], "60")
+        with auth.db.connection() as conn:
+            rows = conn.execute("""
+                SELECT detail FROM audit_events WHERE action='d.auth.login'
+                AND result='FAILURE' AND received_at >= %s
+            """, (since,)).fetchall()
+        self.assertEqual([r["detail"]["reason"] for r in rows], ["RATE_LIMITED"])
         self.now += timedelta(minutes=1)
         self.assertEqual(self.login().status_code, 200)
 
