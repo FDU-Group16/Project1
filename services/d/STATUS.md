@@ -1,5 +1,11 @@
 # D 模块状态与交接
 
+## 2026-12-11 M3A-1 正式身份（待跨组评审）
+
+- D-01 的登录、会话、用户与角色管理、维修员目录、内部用户目录以及 prod/demo 种子已实现。接口与权限见 [OpenAPI 1.0.0](../../contracts/d-identity.openapi.json)。历史临时账号由正式用户表接替。
+- 在本机 PostgreSQL 16.2 上，迁移重复执行通过，D-01 专项 18 项及 13 个子用例通过；含既有 D 用例共 36 项及 18 个子用例通过（排除旧临时账号专用测试）。迭代次数、独立盐和失败计数三个定向变异均使对应测试失败，恢复后通过。四个演示角色经真实本地 HTTP 登录、鉴权和注销通过。
+- 全量检查在 M3 的旧依赖清单处失败。请 M3-B 同步清单与原账号联测，CI 负责人同步旧四账号检验；另有 D 的旧测试入口需要配套迁移。正式接入的 staging 验收及 PostgreSQL 18 CI 结果待记录；登录与管理审计由 M3A-2 接入。
+
 ## 2026-12-11 M1A-1 并行开发脚手架（E-01、NFR-07）
 
 - [ASGI 入口](main.py)已注册 D-01、D-03、D-04 的空路由，分别交 M3-A、M3-B、M2-B 补齐子域能力。共用[服务令牌校验](../platform.py)供后续子域路由调用。四个 API 的进程级 [GET /version](../common.py) 返回服务名和构建信息，入口不列入 OpenAPI。本卡沿用现有业务契约版本。
@@ -9,7 +15,7 @@
 
 ## 2026-10-27：用户授权的公网测试账号
 
-新增独立 [test_accounts](test_accounts/README.md) 适配器，支持密码登录、当前身份、退出撤销与维修人员目录；仅显式 staging/test 启用，默认生产关闭。复用原 PostgreSQL 的 d schema，新增 `002_test_accounts.sql`，账号种子单独幂等执行，原 D-02/M1/M3 数据不重置。
+当时的 test_accounts 适配器支持密码登录、当前身份、退出撤销与维修人员目录；仅显式 staging/test 启用。实现历史见 [临时账号任务](tasks/2026-10-27-test-accounts.md)。
 
 任务、精确临时库存与验证见 [测试账号任务](tasks/2026-10-27-test-accounts.md)；[M3 消费机器清单](../m3/DEPENDENCIES.json) 登记 `D-TEST-ACCOUNTS`。这是临时合成账号，不是 M2 的正式校园 D-01；PROVIDES 保持 not_ready。本机 PostgreSQL 16.2 账号行为测试12项、根检查、真实D/M1/M3密码HTTP全流程及Chrome验收通过；本轮PG18 CI、服务器创建和部署未执行。
 

@@ -1,6 +1,5 @@
 """Read private credentials and verify the existing Web proxy without logging them."""
-import json
-from pathlib import Path
+import os
 import sys
 
 import httpx
@@ -20,27 +19,33 @@ def ready():
 
 
 def verify():
-    accounts = json.loads(Path("/private-test-accounts.json").read_text())["accounts"]
     with httpx.Client(base_url="http://web", timeout=10, trust_env=False, follow_redirects=False) as client:
-        context = client.get("/api/m3/v1/context")
+        auth_prefix = "/api/d/api/v1/auth"
+        context = client.get(auth_prefix + "/context")
         context.raise_for_status()
-        if context.json().get("businessReady") is not True:
-            raise ValueError("M3 is not configured")
-        for account in accounts:
-            response = client.post("/api/d/api/v1/auth/login", json={
-                "username": account["username"], "password": account["password"]})
-            response.raise_for_status()
-            session = response.json()
-            if session["user"].get("testAccount") is not True:
-                raise ValueError("Expected an explicit test account")
-            headers = {"Authorization": "Bearer " + session["accessToken"]}
-            try:
-                for path in ("/api/d/api/v1/auth/me", "/api/m3/v1/me", "/api/m3/v1/rooms", "/api/m3/v1/work-orders"):
-                    client.get(path, headers=headers).raise_for_status()
-            finally:
-                client.post("/api/d/api/v1/auth/logout", headers=headers).raise_for_status()
-            if client.get("/api/d/api/v1/auth/me", headers=headers).status_code != 401:
-                raise ValueError("Logout did not revoke the session")
+        if context.json().get("mode") != "password":
+            raise ValueError("Expected D-01 password mode")
+        response = client.post(auth_prefix + "/login", json={
+            "username": "stu-cs-01", "password": os.environ["D_DEMO_PASSWORD"],
+        })
+        response.raise_for_status()
+        session = response.json()
+        headers = {"Authorization": "Bearer " + session["accessToken"]}
+        try:
+            identity = client.get(auth_prefix + "/me", headers=headers)
+            identity.raise_for_status()
+            user = identity.json()
+            if user["id"] != session["user"]["id"] or user["username"] != "stu-cs-01":
+                raise ValueError("Unexpected D-01 identity")
+            if "repair:report" not in user["permissions"]:
+                raise ValueError("Missing repair permission")
+            for path in ("/api/m3/v1/me", "/api/m3/v1/rooms", "/api/m3/v1/work-orders"):
+                client.get(path, headers=headers).raise_for_status()
+        finally:
+            client.post(auth_prefix + "/logout", headers=headers).raise_for_status()
+        if client.get(auth_prefix + "/me", headers=headers).status_code != 401:
+            raise ValueError("Logout did not revoke the session")
+
 
 
 if __name__ == "__main__":
@@ -53,4 +58,4 @@ if __name__ == "__main__":
         # bodies, headers, URLs, and driver details out of deployment output.
         print("Waiting for password login, session revocation and M3 business access.", file=sys.stderr)
         sys.exit(1)
-    print("Four test roles verified through the Web proxy; no credentials logged.")
+    print("Formal D-01 staging login, M3 business access and session revocation verified.")
