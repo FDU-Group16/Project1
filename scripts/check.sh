@@ -27,3 +27,4 @@ fi
 "${python_cmd[@]}" services/m3/tests/mutation_check.py
 npm --prefix apps/web run typecheck
 npm --prefix apps/web run build
+"${python_cmd[@]}" scripts/trace.py
