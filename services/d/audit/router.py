@@ -3,7 +3,7 @@
 from fastapi import APIRouter, Depends, Query, Request
 from fastapi.responses import JSONResponse
 
-from services.d.audit.service import get_event, query_events, record_with_status
+from services.d.audit.service import get_event, query_events, record_with_status, validate_event
 from services.d.dependencies import Identity, current_identity
 from services.d.master_data import db
 from services.platform import Problem, require_service_caller
@@ -18,13 +18,14 @@ def _require_audit_read(identity: Identity) -> None:
 
 @router.post("/internal/v1/audit-events")
 async def post_audit_event(request: Request):
-    require_service_caller(request, "D", ("M1", "M2", "M3"))
+    caller = require_service_caller(request, "D", ("M1", "M2", "M3"))
     try:
         payload = await request.json()
     except Exception as exc:
         raise Problem(422, "INVALID_REQUEST", "Request body must be valid JSON") from exc
+    validated = validate_event(payload, expected_source=caller)
     with db.connection() as conn:
-        ack, created = record_with_status(conn, payload)
+        ack, created = record_with_status(conn, validated, expected_source=caller)
     return JSONResponse(status_code=202 if created else 200, content=ack)
 
 

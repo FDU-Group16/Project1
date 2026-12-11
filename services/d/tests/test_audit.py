@@ -122,6 +122,20 @@ class AuditValidationAndHttpTests(unittest.TestCase):
         self.assertEqual(ctx.exception.status, 422)
         self.assertEqual(ctx.exception.code, "AUDIT_DETAIL_TOO_LARGE")
 
+    def test_D_04_01_source_system_must_match_service_token(self):
+        with self.assertRaises(Problem) as ctx:
+            validate_event(_sample_event("unit:mismatch", sourceSystem="M2"), expected_source="M1")
+        self.assertEqual(ctx.exception.status, 403)
+        self.assertEqual(ctx.exception.code, "SOURCE_SYSTEM_MISMATCH")
+
+        res = self.client.post(
+            "/internal/v1/audit-events",
+            headers={"Authorization": "Bearer synthetic-m1-audit-token"},
+            json=_sample_event("unit:http-mismatch", sourceSystem="M2"),
+        )
+        self.assertEqual(res.status_code, 403, res.text)
+        self.assertEqual(res.json()["code"], "SOURCE_SYSTEM_MISMATCH")
+
     def test_D_04_03_AC2_forbidden_without_audit_read(self):
         res_unauth = self.client.get("/api/v1/audit-events")
         self.assertEqual(res_unauth.status_code, 401)
@@ -240,6 +254,23 @@ class AuditPostgresTests(unittest.TestCase):
             with db.connection() as conn:
                 conn.execute("DELETE FROM audit_events WHERE event_id = %s", (event_id,))
 
+        with self.assertRaises(psycopg.Error):
+            with db.connection() as conn:
+                conn.execute("TRUNCATE TABLE audit_events")
+
+    def test_D_04_01_pg_source_system_mismatch_rejected(self):
+        event_id = self._uid("mismatch")
+        res = self.client.post(
+            "/internal/v1/audit-events",
+            headers={"Authorization": "Bearer synthetic-m1-audit-token"},
+            json=_sample_event(event_id, sourceSystem="M2"),
+        )
+        self.assertEqual(res.status_code, 403, res.text)
+        self.assertEqual(res.json()["code"], "SOURCE_SYSTEM_MISMATCH")
+        with db.connection() as conn:
+            row = conn.execute("SELECT 1 FROM audit_events WHERE event_id = %s", (event_id,)).fetchone()
+            self.assertIsNone(row)
+
     def test_D_04_03_filters_order_and_90_day_limit(self):
         target_id = f"target-{uuid.uuid4().hex[:8]}"
         earlier = self._uid("earlier")
@@ -275,7 +306,11 @@ class AuditPostgresTests(unittest.TestCase):
                 result="SUCCESS",
             ),
         ):
-            r = self.client.post("/internal/v1/audit-events", headers=self.service_headers, json=payload)
+            r = self.client.post(
+                "/internal/v1/audit-events",
+                headers={"Authorization": f"Bearer synthetic-{payload['sourceSystem'].lower()}-audit-token"},
+                json=payload,
+            )
             self.assertEqual(r.status_code, 202, r.text)
 
         res = self.client.get(
