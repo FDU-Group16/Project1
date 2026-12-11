@@ -15,7 +15,6 @@ from services.d.dependencies import identity_mode
 from services.d.identity.router import router as identity_router
 from services.d.master_data import db, router
 from services.d.notifications.router import router as notifications_router
-from services.d.test_accounts.router import install as install_test_accounts
 
 
 @asynccontextmanager
@@ -55,9 +54,6 @@ def create_app():
         response.headers["X-Identity-Mode"] = mode
         return response
 
-    # TEMPORARY-DEPENDENCY D-TEST-ACCOUNTS: guard rejects production/misconfiguration.
-    # The directory README owns its cleanup marker and dependency inventory.
-    install_test_accounts(app, db)
     return app
 
 

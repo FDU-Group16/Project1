@@ -7,10 +7,10 @@
     {
       "id": "D-TEST-ACCOUNTS",
       "providers": ["D-01"],
-      "status": "temporary",
-      "inventory": "services/d/tasks/2026-10-27-test-accounts.md",
-      "contract": {"path": "contracts/test-accounts.md", "version": "0.1.0", "status": "proposed"},
-      "marker_paths": ["services/d/test_accounts/__init__.py", "services/d/main.py"],
+      "status": "integrating",
+      "inventory": "services/m3/docs/dependencies.md",
+      "contract": {"path": "contracts/d-identity.openapi.json", "version": "1.0.0", "status": "proposed"},
+      "marker_paths": [],
       "verification": null
     },
     {

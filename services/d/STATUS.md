@@ -1,12 +1,18 @@
 # D 模块状态与交接
 
+## 2026-12-11 M3A-1 正式身份（待跨组评审）
+
+- D-01 的登录、会话、用户与角色管理、维修员目录、内部用户目录以及 prod/demo 种子已实现。接口与权限见 [OpenAPI 1.0.0](../../contracts/d-identity.openapi.json)。历史临时账号由正式用户表接替。
+- 在本机 PostgreSQL 16.2 上，迁移重复执行通过，D-01 专项 18 项及 13 个子用例通过；含既有 D 用例共 36 项及 18 个子用例通过（排除旧临时账号专用测试）。迭代次数、独立盐和失败计数三个定向变异均使对应测试失败，恢复后通过。四个演示角色经真实本地 HTTP 登录、鉴权和注销通过。
+- PR #18 的 M3 依赖清单已移除退役账号包标记，保留待验收状态。提交 `42a5d4c` 在本机隔离 PostgreSQL 16.2 通过 `BUSINESS_TEST_EXTERNAL=1 bash scripts/check.sh`，包括正式 D-01 → M1/M3 的密码登录、完整工单、退出失效，及 staging 初始化边界检查。同步 D-02 后，账号测试清理时保留共享院系目录。已用正式账号在 D-02 新房间验证登录、角色权限及完整工单。测试站部署与 PostgreSQL 18 合并检查单独验收。
+- M3-B 在 PostgreSQL 16.16 将此分支 `96827a2` 与通知测试修复 `27a8bf6` 联测，报告 D-01/D-03 共 32/32、D-03 单独 14/14 通过。启用用户收到一封邮件，停用用户返回 422，无邮箱用户的邮件渠道为 SKIPPED。通知修复已由 PR #24 合入 develop，双方各自在隔离库复核了 32 项联合用例。邮件由本机 SMTP 接收器验证，Mailpit 验收待完成。
+
 ## 2026-12-11 M1A-2 D-02 扩展
 
 - 关联 D-02-01、D-02-02 R1/R4、D-02-03 单个新增、D-02-04～06。房间与座位 [API](master_data.py) 支持新增字段、权限可见范围与六项筛选，两个内部房间入口验证 M1/M2/M3 服务令牌。[契约 v1.0.0](../../contracts/d-master-data.md) 随此任务评审。
 - [004 迁移](migrations/004_master_data_ext.sql) 保留旧 ID 并回填扩展字段，房间编码前缀冲突使用保留编号，兼容旧插座列写入。[演示种子](master_data_seed.py) 幂等生成六个空间与 166 个座位。
 - 基线 origin/develop d997c7e。用隔离 PostgreSQL 18.7 和 D-01 迁移 368c6802 验证 001–004 升级及重跑。全量检查包含 D 36、M1 41、M2 69 项。移除院系限制时 D-02-05-AC2 返回 200，恢复后返回 403。
 - CI 在 D-01 合入前使用隔离测试库的合成院系目录，D-01 合入后使用正式种子。正式联调等 PR #18 合入后复核。D-04 同事务审计按确认由 M1A-3 交付，X-08/X-09 延期。部署验收待合并。
-
 
 ## 2026-12-11 M1A-1 并行开发脚手架（E-01、NFR-07）
 
@@ -17,13 +23,10 @@
 
 ## 2026-10-27：用户授权的公网测试账号
 
-新增独立 [test_accounts](test_accounts/README.md) 适配器，支持密码登录、当前身份、退出撤销与维修人员目录；仅显式 staging/test 启用，默认生产关闭。复用原 PostgreSQL 的 d schema，新增 `002_test_accounts.sql`，账号种子单独幂等执行，原 D-02/M1/M3 数据不重置。
+当时的适配器仅在 staging/test 显式启用，提供密码登录、当前身份、退出撤销与维修员目录。[任务与测试记录](tasks/2026-10-27-test-accounts.md) 和 [M3 清单](../m3/DEPENDENCIES.json) 追踪 D-TEST-ACCOUNTS。隔离 PostgreSQL 16.2 的 12 项账号测试、根检查、真实 D/M1/M3 HTTP 流程及 Chrome 验收通过。当时 PG18 CI、服务器账号和部署待验收，正式 D-01 标记为 not_ready。
+同期将 D-02 从 m1@0b37222 快进集成至本地 develop，当时分工为 M1 负责 D-02、M2 负责 D-01、M3 负责 D-03/D-04。见[集成与推送记录](../../docs/tasks/2026-10-27-m1-develop-integration.md)。
 
-任务、精确临时库存与验证见 [测试账号任务](tasks/2026-10-27-test-accounts.md)；[M3 消费机器清单](../m3/DEPENDENCIES.json) 登记 `D-TEST-ACCOUNTS`。这是临时合成账号，不是 M2 的正式校园 D-01；PROVIDES 保持 not_ready。本机 PostgreSQL 16.2 账号行为测试12项、根检查、真实D/M1/M3密码HTTP全流程及Chrome验收通过；本轮PG18 CI、服务器创建和部署未执行。
-
-更新时间：2026-10-27。D-02 实现随 `m1@0b37222` 按用户授权快进集成至本地 `develop`；[本次集成与推送记录](../../docs/tasks/2026-10-27-m1-develop-integration.md)。D 子域分工已按用户确认登记为确定：M1 负责 D-02，M2 负责 D-01，M3 负责 D-03/D-04；其他 D 能力保持外部依赖，不代表人工契约审查或部署验收。
-
-## 已实现
+## 2026-10 D-02 实现记录
 
 | 需求 | 当前行为与入口 |
 | --- | --- |
@@ -37,10 +40,8 @@
 
 ## 验证证据
 
-- 2026-10-22：在隔离本机 PostgreSQL 运行 `source .env.business-test` 后 `.venv/bin/python -m unittest discover -s services/d/tests -v`，**14 项通过**。10 项覆盖真实主数据数据库 CRUD/持久化、院系和权限隔离、验证边界、同室编号唯一与并发冲突、停用筛选、不可逆注销及引用保留、内部服务鉴权、迁移与种子重复执行；4 项覆盖真实 HTTP 身份客户端转发/异常、替身显式启用及生产拒绝。
-- 身份成功响应由本机测试 provider 或显式开发替身提供；上述证据不代表真实 D-01 认证、会话失效、真实权限分配已集成。
-- 同轮根 `bash scripts/check.sh` 已通过：新建 PostgreSQL 空库迁移、D 14 项及 M1 30 项测试、真实 M1→D HTTP 与 schema 权限隔离、两项关键行为变异检查、Vue 类型检查和构建均通过。生产构建的访客/只读预览浏览器回归通过；[实际业务Playwright验收](../../apps/web/tests/business.browser.cjs)也已通过：D房间/座位创建、编辑、注销及学生D管理页403守卫，JavaScript错误0。测试设置 `WEB_BUSINESS_TEST=1`、目标 `http://127.0.0.1:5173`，连接真实API与PostgreSQL、显式使用开发身份；见[综合验收记录](../m1/tasks/2026-10-22-completion.md)。真实D-01/03/04联调及当前业务部署仍未验证。
-- 当前迁移：`001_master_data.sql`；仅隔离本机库有本轮证据。生产迁移、远端服务、release tag、部署环境均未验证。PR/提交和人工审批由根任务后续记录。
+- 2026-10-22：在隔离本机 PostgreSQL 运行 `source .env.business-test` 后 `.venv/bin/python -m unittest discover -s services/d/tests -v`，**14 项通过**。10 项覆盖真实主数据数据库 CRUD/持久化、院系和权限隔离、验证边界、同室编号唯一与并发冲突、停用筛选、不可逆注销及引用保留、内部服务鉴权、迁移与种子重复执行；4 项覆盖真实 HTTP 身份客户端转发/异常、替身显式启用及生产拒绝。 身份成功响应来自本机测试 provider 或显式开发替身，正式身份、会话失效与权限分配留待联调。
+- 同轮根 `bash scripts/check.sh` 已通过：新建 PostgreSQL 空库迁移、D 14 项及 M1 30 项测试、真实 M1→D HTTP 与 schema 权限隔离、两项关键行为变异检查、Vue 类型检查和构建均通过。生产构建的访客/只读预览浏览器回归通过；[实际业务Playwright验收](../../apps/web/tests/business.browser.cjs)也已通过：D房间/座位创建、编辑、注销及学生D管理页403守卫，JavaScript错误0。测试设置 `WEB_BUSINESS_TEST=1`、目标 `http://127.0.0.1:5173`，连接真实API与PostgreSQL、显式使用开发身份；见[综合验收记录](../m1/tasks/2026-10-22-completion.md)。真实D-01/03/04联调及当前业务部署仍未验证。 当时的迁移为 `001_master_data.sql`；仅隔离本机库有本轮证据。生产迁移、远端服务、release tag、部署环境均未验证。PR/提交和人工审批由根任务后续记录。
 
 ## 依赖与下一步
 
@@ -56,5 +57,4 @@
 - 2026-10-27：按已确认的 D 子域分工登记提供能力与 D-02 消费依赖，使 M2/M3 能查询仍待联调的消费者；没有实现 D-01/03/04，也不改变契约审批状态。工程范围与验证见[依赖交接任务](../../docs/tasks/2026-10-27-dependency-handoff.md)。
 - 2026-10-27：补齐 D02-IDENTITY 临时文件、加载分支及真实身份客户端假设注释，明确 M1/D-02 与 M2/D-01 的修改替换边界；主数据及权限处理不变。范围与验证见[注释优化任务](../m1/tasks/2026-10-27-temporary-interface-comments.md)。
 - 2026-10-27：集成已有 M1-01～08 / D-02 提交及公共启动文档，业务接口与 schema 未新增修改；本轮验证、推送和后续提供方联调边界见[集成记录](../../docs/tasks/2026-10-27-m1-develop-integration.md)。
-- 2026-10-22：[D-02 实现任务与临时依赖库存](tasks/2026-10-22-d02.md)，关联 D-02 / M1-01～03；当前仅 `m1` 工作树。
-- 2026-10-22：此前骨架和 [D 归属 ADR 提案](../../docs/decisions/0002-d-ownership.md) 提供分工依据；本轮实现不追认提案为 Accepted。
+- 2026-10-22：[D-02 实现任务与临时依赖库存](tasks/2026-10-22-d02.md)，关联 D-02 / M1-01～03；当前仅 `m1` 工作树。 此前骨架和 [D 归属 ADR 提案](../../docs/decisions/0002-d-ownership.md) 提供分工依据；本轮实现不追认提案为 Accepted。

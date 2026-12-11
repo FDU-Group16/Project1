@@ -1,18 +1,14 @@
-"""Password and bearer primitives. No password or raw bearer is persisted."""
+"""D-01 password derivation, random credentials and session token digests."""
 import hashlib
 import hmac
 import re
 import secrets
 
-ITERATIONS = 600000
+ITERATIONS = 600_000
 
 
 def password_hash(password, salt):
     return hashlib.pbkdf2_hmac("sha256", password.encode("utf-8", errors="replace"), salt, ITERATIONS, dklen=32)
-
-
-def new_password():
-    return secrets.token_urlsafe(24)
 
 
 def password_record(password):
@@ -21,13 +17,16 @@ def password_record(password):
 
 
 def matches(password, record):
-    # Unknown users perform the same expensive derivation. The public dummy salt
-    # isn't an account credential; its comparison can never grant a login.
+    # Unknown users perform the same derivation and comparison as registered users.
     salt = bytes(record["password_salt"]) if record else bytes(32)
     expected = bytes(record["password_hash"]) if record else bytes(32)
-    calculated = password_hash(password, salt)
-    equal = hmac.compare_digest(calculated, expected)
-    return bool(record and record["password_iterations"] == ITERATIONS and equal)
+    actual = password_hash(password, salt)
+    equal = hmac.compare_digest(actual, expected)
+    return equal and record is not None and record["password_iterations"] == ITERATIONS
+
+
+def new_password():
+    return secrets.token_urlsafe(9)
 
 
 def new_token():

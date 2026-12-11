@@ -1,3 +1,5 @@
+> 已废弃，由 [D-01 正式身份契约](d-identity.openapi.json) 取代。以下内容保留用于回溯旧版本。
+
 # 临时测试账号接口
 
 版本 0.1.0，proposed；仅课程 staging/test 显式启用，正式 D-01 仍待 M2 提供。兼容 `d-dependencies.md` 和 `m3-directory-dependencies.md` 的消费字段。
