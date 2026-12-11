@@ -70,7 +70,13 @@ healthy() {
   local service port address web_address
   for service in m1 m2 m3 d; do
     case "$service" in m1) port=3101;; m2) port=3102;; m3) port=3103;; d) port=3104;; esac
-    address="$(published_address "$source_dir" "$service-api" "$port")" || return 1
+    if [[ "$check_sha" == yes ]]; then
+      address="$(published_address "$source_dir" "$service-api" "$port")" || return 1
+      [[ -n "$address" ]] || return 1
+    else
+      # Historical releases exposed the four fixed loopback ports.
+      address="127.0.0.1:$port"
+    fi
     curl --fail --silent --max-time 3 "http://${address}/healthz" >/dev/null || return 1
     if [[ "$check_sha" == yes ]]; then
       curl --fail --silent --max-time 3 "http://${address}/version" |
@@ -108,7 +114,13 @@ sys.exit(0 if valid else 1)' "${source_dir##*/}" || return 1
 }
 
 if [[ "$mode" == "--check" ]]; then
-  healthy "$release" yes
+  # Pre-versioned staging releases can still be checked when a queued run
+  # encounters a newer deployment. All activations and production checks verify SHA.
+  check_sha=yes
+  if [[ "$deployment_environment" == staging ]] && ! grep -qs '^ARG GIT_SHA' "$release/docker/api.Dockerfile"; then
+    check_sha=no
+  fi
+  healthy "$release" "$check_sha"
   exit
 fi
 
