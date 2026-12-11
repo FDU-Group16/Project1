@@ -2,8 +2,9 @@ name: CI
 
 on:
   push:
-    branches: ['**']
+    branches-ignore: [develop, main]
   pull_request:
+  workflow_call:
 
 permissions:
   contents: read
@@ -42,8 +43,11 @@ jobs:
       - run: uv sync --frozen
       - run: npm --prefix apps/web ci
       - run: bash scripts/check.sh
-      - name: Check staging image deployment behavior
-        run: python3 scripts/test-staging-images.py
+      - name: Check deployment paths and image releases
+        run: |
+          bash scripts/test-has-deploy-changes.sh
+          python3 scripts/test-staging-images.py
+          python3 scripts/test-offline-release.py
       - name: Check authorized staging role selection
         run: |
           docker pull --platform linux/amd64 postgres:18-alpine

@@ -7,6 +7,8 @@
 | 推送到 `main`，含部署相关改动 | `production` | dev 构建本次 main 提交的不可变镜像包。通过生产环境审批后，runner 通过 SSH 将镜像包及该提交的部署文件交给生产。 |
 | 从 `main` 手动运行 **Roll back production** | `production` | 经审批重新部署指定版本以前在生产使用的镜像，检查四个 API 的版本。 |
 
+推送到 `develop` 或 `main` 时，GitHub 只启动 `CI and deployment`。它在同一提交上调用公共 CI 一次，依次完成仓库检查、离线发布包测试、API 与 Web 镜像构建和 Nginx 路由验收。完整 CI 成功后才判断此次改动是否需要发布。`develop` 随后部署到 staging，`main` 随后在 dev 准备正式镜像并经过生产审批。任一前置检查失败或运行取消都会阻止本次部署。其他分支推送及 PR 继续运行独立 CI。
+
 只涉及 Markdown、`docs/` 内文件或根目录 PDF、DOCX、PPTX 的推送会跳过部署。普通 CI 仍会运行。staging 的部署和集成测试在同一个 job、同一个 `campus-resource-staging` 并发组内，生产部署和手动回退共用 `campus-resource-production`。[CI](../.github/workflows/ci.yml) · [部署工作流](../.github/workflows/deploy-staging.yml) · [回退工作流](../.github/workflows/rollback.yml)
 
 ## 主机切换记录（2026-12-11）
