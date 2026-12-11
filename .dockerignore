@@ -10,3 +10,4 @@ __pycache__
 *.log
 .pytest_cache
 **/.local
+.staging-web*

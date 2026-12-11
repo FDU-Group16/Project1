@@ -127,7 +127,7 @@ function closeMenu() {
   .brand-mark { width: 36px; height: 36px; }
   .brand-text { font-size: 16px; }
   .brand-caption { font-size: 7px; }
-  .top-nav { order: 3; flex-basis: 100%; gap: 6px; justify-content: space-between; }
+  .top-nav { order: 3; flex-basis: 100%; flex-wrap: wrap; gap: 6px; justify-content: space-between; }
   .top-link { flex: 1; justify-content: center; padding: 8px 6px; font-size: 13px; }
   .account-link { margin-left: auto; }
   .has-sidebar { display: block; }

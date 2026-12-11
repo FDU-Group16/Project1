@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { demoAccountsLink } from '../dev/link';
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import AppIcon from '../components/AppIcon.vue';
@@ -39,7 +40,7 @@ async function exit() { try { await logout(); } catch { error.value = '本机登
       <p v-if="auth.notice" class="feature-error" role="status">{{ auth.notice }}</p><p v-if="error" class="feature-error" role="alert">{{ error }}</p>
       <div v-if="auth.session" class="feature-panel"><p>当前身份：{{ auth.session.user.displayName }}</p><button type="button" class="ui-button" @click="exit">退出登录</button></div>
       <form v-else @submit.prevent="submit"><label class="feature-field">账号<input v-model="account" name="username" autocomplete="username" required maxlength="100" /></label><label class="feature-field">密码<input v-model="password" name="password" autocomplete="current-password" type="password" required maxlength="200" /></label><button class="ui-button ui-button--primary login-submit" :disabled="busy">{{ busy ? '正在验证…' : '登录' }}</button></form>
-      <div class="login-footer"><RouterLink :to="returnTo" class="ui-link">返回刚才的页面</RouterLink><RouterLink to="/m1/preview" class="ui-link">浏览只读示例</RouterLink></div>
+      <div class="login-footer"><RouterLink v-if="demoAccountsLink" :to="demoAccountsLink.to" class="ui-link">{{ demoAccountsLink.label }}</RouterLink><RouterLink :to="returnTo" class="ui-link">返回刚才的页面</RouterLink><RouterLink to="/m1/preview" class="ui-link">浏览只读示例</RouterLink></div>
     </div>
   </section>
 </template>

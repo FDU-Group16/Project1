@@ -1,0 +1,10 @@
+# Only the develop deployment adds this overlay for the exact checked-out release.
+services:
+  web:
+    volumes:
+      - type: bind
+        source: ./.staging-web/site
+        target: /usr/share/nginx/html
+        read_only: true
+        bind:
+          create_host_path: false

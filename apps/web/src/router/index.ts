@@ -1,6 +1,7 @@
 import { createRouter, createWebHistory } from 'vue-router';
 import { nextTick, watch } from 'vue';
 import { auth, restoreIdentity, hasPermission } from '../shared/auth';
+import { demoAccountsLink } from '../shared/dev/link';
 import { dRoutes } from '../modules/d/routes';
 import { m1Routes } from '../modules/m1/routes';
 import { m2Routes } from '../modules/m2/routes';
@@ -15,6 +16,12 @@ export const router = createRouter({
       component: () => import('../shared/pages/HomePage.vue'),
       meta: { title: '首页' },
     },
+    // Gate the dynamic import itself so production emits no account-panel chunk.
+    ...(import.meta.env.MODE === 'staging' ? [{
+      path: demoAccountsLink!.to,
+      component: () => import('../shared/dev/DemoAccountsPage.vue'),
+      meta: { title: demoAccountsLink!.label },
+    }] : []),
     ...m1Routes,
     ...dRoutes,
     ...m2Routes.map(route => ({ ...route, meta: { ...route.meta, title: '整室申请' } })),
