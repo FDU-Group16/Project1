@@ -11,6 +11,19 @@ const accounts = ['stu-cs-01', 'stu-cs-02', 'stu-ee-01', 'leader-cs', 'teacher-c
 const rootKey = 'campus.session.v1';
 const sandboxKey = 'campus.sandbox.session.v1';
 const student = { id: 'stu-cs-01', displayName: 'stu-cs-01', departmentId: 'CS', permissions: ['seat:reserve', 'repair:report'] };
+// Include permission combinations beyond the built-in role defaults to catch checks based on role names.
+const fixturePermissions = {
+  'tech-01': ['repair:work', 'repair:report'],
+  'tech-02': ['repair:work'],
+  'teacher-cs': ['application:create', 'repair:report'],
+  'approver-cs': ['application:create', 'approval:dept', 'room:manage'],
+  'approver-ee': ['approval:dept'],
+  'ops-admin': ['operations:read'],
+  'room-admin': ['room:manage'],
+  'sysadmin': ['config:manage'],
+  'leader-cs': [],
+};
+
 
 async function main() {
   assert.ok(staging && production && sandbox, 'Pass staging, production and sandbox dist directories');
@@ -55,7 +68,7 @@ async function main() {
         assert.ok(!bearer || tokens.has(bearer), 'Picker received a token outside the sandbox');
         if (hold) await hold;
         if (fail) return route.fulfill({ status: fail, json: {} });
-        const permissions = username === 'approver-cs' ? ['application:create', 'approval:dept', 'room:manage'] : student.permissions;
+        const permissions = fixturePermissions[username] ?? student.permissions;
         const user = { ...student, id: username, displayName: username, permissions };
         const next = session(user, 'sandbox-fixture-' + ++sequence);
         if (bearer) tokens.delete(bearer);
@@ -84,6 +97,21 @@ async function main() {
     const panel = () => page.getByRole('link', { name: '切换演示账号', exact: true }).click();
     const choose = name => page.getByRole('button', { name: new RegExp(' · ' + name + ' ') }).click();
     const read = key => page.evaluate(k => JSON.parse(sessionStorage.getItem(k)), key);
+    const primaryNav = page.getByRole('navigation', { name: '主导航', exact: true });
+    async function expectModules(expected, base = '/test') {
+      const links = await primaryNav.getByRole('link').evaluateAll(nodes =>
+        nodes.map(link => [link.textContent.trim(), link.getAttribute('href')])
+          .filter(([label]) => label !== '首页' && label !== '切换演示账号'));
+      assert.deepEqual(new Map(links), new Map(expected.map(([label, path]) => [label, base + path])));
+    }
+    const seats = ['座位预约', '/m1'];
+    const applications = ['整室申请', '/m2'];
+    const approvals = ['审批待办', '/m2/tasks'];
+    const repairs = ['报修工单', '/m3'];
+    const stats = ['使用统计', '/m1/operations'];
+    const settings = ['预约设置', '/m1/settings'];
+    const rooms = ['空间管理', '/d/rooms'];
+
 
     await page.goto(origin + '/test');
     await page.getByRole('heading', { name: '这个页面暂时找不到' }).waitFor();
@@ -97,9 +125,22 @@ async function main() {
     assert.equal(await read(rootKey), null);
     assert.equal(await read(sandboxKey), null);
     assert.equal(await page.locator('input').count(), 0);
+    await choose('tech-01');
+    await page.waitForURL(origin + '/test/home');
+    await expectModules([repairs]);
+    assert.equal(await page.locator('main a[href="/test/m1"], main a[href="/test/m2"]').count(), 0);
+    const technicianRequests = requests.length;
+    for (const target of ['/m1', '/m1/reservations', '/m1/reservations/example', '/m2']) {
+      await page.goto(origin + '/test' + target);
+      await page.waitForURL(origin + '/test/403');
+    }
+    assert.ok(!requests.slice(technicianRequests).some(req => /^\/test\/api\/m[12]\//.test(req.path)),
+      'Denied deep links must not start seat or application API requests');
+    await panel();
     await choose('sysadmin');
     await page.waitForURL(origin + '/test/home');
     assert.equal((await read(sandboxKey)).user.id, 'sysadmin');
+    await expectModules([settings]);
     assert.equal(await read(rootKey), null);
     assert.equal(requests.some(req => req.path === '/test/activate'), false);
     await page.locator('.account-link').click();
@@ -121,7 +162,8 @@ async function main() {
 
     await choose('approver-cs');
     await page.waitForURL(origin + '/test/home');
-    await page.getByRole('link', { name: '空间管理' }).waitFor();
+    await primaryNav.getByRole('link', { name: '空间管理' }).waitFor();
+    await expectModules([stats, applications, approvals, rooms]);
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), '320px navigation overflows');
     const first = await read(sandboxKey);
     assert.ok(first && first.accessToken !== rootSession.accessToken);
@@ -143,6 +185,7 @@ async function main() {
     const second = await read(sandboxKey);
     assert.notEqual(first.accessToken, second.accessToken);
     assert.equal(tokens.has(first.accessToken), false);
+    await expectModules([seats, repairs]);
     assert.equal(await page.getByRole('link', { name: '空间管理' }).count(), 0);
     for (const [location, endpoint] of [['/m1', '/m1/api/v1/settings'], ['/m3', '/m3/v1/me']]) {
       const queried = page.waitForRequest(req => new URL(req.url()).pathname === '/test/api' + endpoint);
@@ -162,6 +205,28 @@ async function main() {
     }
     assert.match(repairKeys[0], /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
     assert.equal(repairKeys[1], repairKeys[0], 'Retry must reuse the repair request ID');
+
+    await page.setViewportSize({ width: 1280, height: 900 });
+    for (const [username, expected] of [
+      ['teacher-cs', [applications, repairs]],
+      ['approver-ee', [approvals]],
+      ['ops-admin', [stats]],
+      ['room-admin', [stats, rooms]],
+      ['tech-02', [repairs]],
+      ['leader-cs', []],
+    ]) {
+      await panel();
+      await choose(username);
+      await page.waitForURL(origin + '/test/home');
+      await expectModules(expected);
+    }
+    const emptyRequests = requests.length;
+    for (const target of ['/m3', '/m3/orders/sample']) {
+      await page.goto(origin + '/test' + target);
+      await page.waitForURL(origin + '/test/403');
+    }
+    assert.ok(!requests.slice(emptyRequests).some(req => req.path.startsWith('/test/api/m3/')),
+      'Identities without repair permissions must not start work-order API requests');
 
     await page.locator('.account-link').click();
     await page.getByRole('button', { name: '退出登录' }).click();
@@ -184,6 +249,11 @@ async function main() {
     assert.deepEqual(await read(rootKey), rootSession);
     await page.goto(origin + '/');
     await page.locator('.account-link').filter({ hasText: 'Team' }).waitFor();
+    await expectModules([seats, repairs], '');
+    rootBuild = production;
+    await page.goto(origin + '/');
+    await page.locator('.account-link').filter({ hasText: 'Team' }).waitFor();
+    await expectModules([seats, repairs], '');
     for (const { path: p, source, bearer } of requests) {
       if (source === '/test' || source.startsWith('/test/')) {
         assert.ok(p.startsWith('/test/'), 'Sandbox requested main site API ' + p);
@@ -193,7 +263,7 @@ async function main() {
         assert.ok(!bearer.startsWith('sandbox-fixture-'));
       }
     }
-    console.log('PASS three builds, password-free picker, separate sessions, all service URL prefixes, errors, pending and logout');
+    console.log('PASS three builds, password-free picker, separate sessions, role navigation and deep links, all service URL prefixes, errors, pending and logout');
   } finally { await browser.close(); }
 }
 

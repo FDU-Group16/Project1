@@ -1,12 +1,19 @@
 <script setup lang="ts">
-import { RouterLink } from 'vue-router';
+import { computed } from 'vue';
+import { RouterLink, useRouter } from 'vue-router';
+import { auth } from '../auth';
+import { canAccessRoute } from '../auth/route-access';
 import AppIcon from '../components/AppIcon.vue';
 
+const router = useRouter();
 const services = [
   { number: '01', title: '座位预约', description: '按时段寻找适合自习的座位，集中查看个人安排。', to: '/m1', icon: 'seat', label: '查看座位页面' },
   { number: '02', title: '整室申请', description: '为集体活动寻找合适的房间，统一管理申请。', to: '/m2', icon: 'building', label: '查看模块介绍' },
   { number: '03', title: '报修服务', description: '让空间问题得到及时记录，让校园设施保持良好状态。', to: '/m3', icon: 'wrench', label: '查看模块介绍' },
 ];
+
+const visibleServices = computed(() => services.filter(service => canAccessRoute(router.resolve(service.to).meta)));
+const canBookSeats = computed(() => canAccessRoute(router.resolve('/m1').meta));
 </script>
 
 <template>
@@ -17,8 +24,12 @@ const services = [
         <span class="hero-label"><span></span>你的校园空间，从这里开始</span>
         <h1 id="home-title">给专注留一个位置，<br>让安排更从容。</h1>
         <p>自习、活动与日常服务，汇聚在一个入口。<br class="desktop-break">找到适合你的空间，把时间留给重要的事。</p>
-        <div class="hero-actions"><RouterLink to="/m1" class="ui-button ui-button--primary">查找座位<AppIcon name="arrow-right" :size="18" /></RouterLink><RouterLink to="/m1/preview" class="ui-link">浏览界面示例<AppIcon name="chevron-right" :size="16" /></RouterLink></div>
-        <small class="hero-status"><AppIcon name="info" :size="14" />预约功能需登录后使用，统一身份服务可用性以登录结果为准。</small>
+        <div v-if="!auth.session || canBookSeats" class="hero-actions">
+          <RouterLink v-if="canBookSeats" to="/m1" class="ui-button ui-button--primary">查找座位<AppIcon name="arrow-right" :size="18" /></RouterLink>
+          <RouterLink v-else :to="{ name: 'login' }" class="ui-button ui-button--primary">登录平台<AppIcon name="arrow-right" :size="18" /></RouterLink>
+          <RouterLink to="/m1/preview" class="ui-link">浏览界面示例<AppIcon name="chevron-right" :size="16" /></RouterLink>
+        </div>
+        <small v-if="!auth.session" class="hero-status"><AppIcon name="info" :size="14" />登录后可查看你的可用服务。</small>
       </div>
       <div class="hero-art" aria-hidden="true">
         <svg viewBox="0 0 320 300" fill="none" class="study-scene">
@@ -43,15 +54,15 @@ const services = [
         <span class="art-caption">A LITTLE SPACE. A LOT OF FOCUS.</span>
       </div>
     </div>
-    <div class="services-heading"><div><p class="ui-eyebrow">Campus services</p><h2>校园服务，一站抵达</h2></div><span>从需要的服务开始</span></div>
-    <div class="service-grid">
-      <article v-for="service in services" :key="service.to" class="service-card ui-panel">
+    <div v-if="visibleServices.length" class="services-heading"><div><p class="ui-eyebrow">Campus services</p><h2>校园服务，一站抵达</h2></div><span>从需要的服务开始</span></div>
+    <div v-if="visibleServices.length" class="service-grid">
+      <article v-for="service in visibleServices" :key="service.to" class="service-card ui-panel">
         <div class="service-top"><span class="service-icon"><AppIcon :name="service.icon" :size="24" /></span><span class="service-number">{{ service.number }}</span></div>
         <h3>{{ service.title }}</h3><p>{{ service.description }}</p>
         <RouterLink :to="service.to" class="ui-link">{{ service.label }}<AppIcon name="arrow-right" :size="16" /></RouterLink>
       </article>
     </div>
-    <div class="home-note"><AppIcon name="shield" :size="19" /><p>界面示例使用合成数据，仅供浏览。实际预约通过后端校验身份、开放时间与座位冲突。</p></div>
+    <div v-if="!auth.session || canBookSeats" class="home-note"><AppIcon name="shield" :size="19" /><p>界面示例使用合成数据，仅供浏览。实际预约通过后端校验身份、开放时间与座位冲突。</p></div>
   </section>
 </template>
 

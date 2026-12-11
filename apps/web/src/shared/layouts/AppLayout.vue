@@ -7,7 +7,7 @@ import { demoAccountsLink } from '../dev/link';
 import { auth } from '../auth';
 type NavigationItem = { label: string; to: string; icon?: string };
 withDefaults(defineProps<{
-  navigation: NavigationItem[];
+  navigation: (NavigationItem & { current: boolean })[];
   sidebar?: NavigationItem[];
   sectionTitle?: string;
   sectionDescription?: string;
@@ -17,7 +17,6 @@ withDefaults(defineProps<{
 const route = useRoute();
 const menuOpen = ref(false);
 const menuButton = ref<HTMLButtonElement | null>(null);
-const isModuleActive = (to: string) => route.path === to || (to !== '/' && route.path.startsWith(`${to}/`));
 const isSidebarActive = (to: string, items: NavigationItem[]) => {
   const matching = items.filter(item => route.path === item.to || route.path.startsWith(`${item.to}/`));
   return matching.sort((left, right) => right.to.length - left.to.length)[0]?.to === to;
@@ -39,7 +38,7 @@ function closeMenu() {
           <span class="brand-text">校园资源<span class="brand-caption">CAMPUS RESOURCE</span></span>
         </RouterLink>
         <nav v-if="!compact" class="top-nav" aria-label="主导航">
-          <RouterLink v-for="item in navigation" :key="item.to" :to="item.to" class="top-link" :class="{ 'is-current': isModuleActive(item.to) }" :aria-current="isModuleActive(item.to) ? 'page' : undefined">{{ item.label }}</RouterLink>
+          <RouterLink v-for="item in navigation" :key="item.to" :to="item.to" class="top-link" :class="{ 'is-current': item.current }" :aria-current="item.current ? 'page' : undefined">{{ item.label }}</RouterLink>
           <a v-if="demoAccountsLink && auth.session" :href="demoAccountsLink.href" class="top-link">{{ demoAccountsLink.label }}</a>
         </nav>
         <NotificationBell v-if="!compact && auth.session" />
