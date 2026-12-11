@@ -3,7 +3,7 @@
 
 All credentials here are synthetic test strings. The subprocess tests execute
 the production shell scripts; only external commands are replaced, so stdin,
-argument handling, default opt-out and log redaction remain under test.
+argument handling, environment selection and log redaction remain under test.
 """
 from __future__ import annotations
 
@@ -11,6 +11,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import secrets
 import subprocess
 import sys
 import tempfile
@@ -22,9 +23,6 @@ ROOT = Path(__file__).resolve().parents[1]
 SPEC = importlib.util.spec_from_file_location("staging_account_bootstrap", ROOT / "scripts/bootstrap-test-accounts.py")
 BOOTSTRAP = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(BOOTSTRAP)
-PASSWORDS = {name: f"fixture-only-password-{index}-not-real" for index, name in enumerate(
-    ("m3-student", "m3-admin", "m3-worker1", "m3-worker2"))}
-MAPPING = json.dumps(PASSWORDS)
 SHA = "a" * 40
 
 
@@ -37,14 +35,15 @@ program, args = Path(sys.argv[0]).name, sys.argv[1:]
 if program == "readlink":
     print(str(Path(args[-1]).resolve()))
     raise SystemExit(0)
-entry = {"program": program, "args": args, "stdin": sys.stdin.read()}
+entry = {"program": program, "args": args, "stdin": sys.stdin.read(),
+         "legacy_env_present": "STAGING_TEST_ACCOUNTS_JSON" in os.environ}
 with open(os.environ["ACCOUNT_TEST_CALLS"], "a") as log:
     log.write(json.dumps(entry) + "\n")
 if program not in {"ssh", "docker"}:
     raise SystemExit(97)
 if os.getenv("ACCOUNT_TEST_FAIL_SSH") == "1" and program == "ssh":
     raise SystemExit(71)
-if (program == "docker" and "/bootstrap-scripts/verify-staging-test-accounts.py" in args
+if (program == "docker" and "--verify" in args
         and os.getenv("ACCOUNT_TEST_VERIFY_FAIL") == "1"):
     raise SystemExit(1)
 '''
@@ -99,7 +98,9 @@ class StagingTestAccountsBoundaryTests(unittest.TestCase):
         self.env = os.environ | {"HOME": str(self.home), "PATH": str(self.bin) + os.pathsep + os.environ["PATH"],
                                 "ACCOUNT_TEST_CALLS": str(self.calls), "STAGING_SSH_HOST": "fixture.example",
                                 "STAGING_SSH_USER": "fixture", "STAGING_SSH_PORT": "22"}
-        self.env.pop("STAGING_TEST_ACCOUNTS_JSON", None)
+        self.legacy_value = secrets.token_urlsafe(32)
+        self.env["STAGING_TEST_ACCOUNTS_JSON"] = self.legacy_value
+        self.env["DEPLOY_ENVIRONMENT"] = "staging"
         self.env.pop("ACCOUNT_TEST_FAIL_SSH", None)
         self.env.pop("ACCOUNT_TEST_VERIFY_FAIL", None)
 
@@ -111,10 +112,8 @@ class StagingTestAccountsBoundaryTests(unittest.TestCase):
                               input=input_text, text=True, capture_output=True, timeout=10)
 
     def assert_private(self, result):
-        output = result.stdout + result.stderr
-        self.assertTrue(all(value not in output for value in PASSWORDS.values()), "Credentials appeared in setup output")
-        self.assertTrue(all(value not in json.dumps(event["args"])
-                            for event in self.events() for value in PASSWORDS.values()), "Credentials appeared in process arguments")
+        self.assertTrue(self.legacy_value not in result.stdout + result.stderr)
+        self.assertTrue(self.legacy_value not in json.dumps(self.events()))
 
     def env_file(self, *, with_urls=True):
         path = self.base / ".env"
@@ -128,26 +127,30 @@ class StagingTestAccountsBoundaryTests(unittest.TestCase):
         path.chmod(0o600)
         return path, text
 
-    def test_no_secret_is_no_remote_operation(self):
-        self.env.pop("STAGING_SSH_HOST", None)
-        result = self.shell("enable-staging-test-accounts-remote.sh")
-        self.assertEqual(result.returncode, 0)
-        self.assertEqual(self.events(), [])
+    def test_non_staging_environment_rejects_setup_before_remote_operation(self):
+        self.env["DEPLOY_ENVIRONMENT"] = "production"
+        for script, arguments in (("enable-staging-test-accounts-remote.sh", []),
+                                  ("enable-staging-test-accounts.sh", ["--course-test-site"])):
+            with self.subTest(script=script):
+                result = self.shell(script, *arguments)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(self.events(), [])
 
-    def test_secret_only_reaches_ssh_stdin_and_failure_is_not_swallowed(self):
-        self.env["STAGING_TEST_ACCOUNTS_JSON"] = MAPPING
-        result = self.shell("enable-staging-test-accounts-remote.sh")
-        self.assertEqual(result.returncode, 0)
+    def test_remote_uses_server_credentials_and_reports_ssh_failure(self):
+        result = self.shell("enable-staging-test-accounts-remote.sh", input_text=self.legacy_value)
+        self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(len(self.events()), 1)
         event = self.events()[0]
         self.assertEqual(event["program"], "ssh")
-        self.assertEqual(event["stdin"], MAPPING)
+        self.assertEqual(event["stdin"], "")
+        self.assertFalse(event["legacy_env_present"])
         self.assertIn("StrictHostKeyChecking=yes", event["args"])
-        self.assertIn("--credentials-stdin", event["args"][-1])
+        self.assertIn("--course-test-site", event["args"][-1])
+        self.assertNotIn("--credentials-stdin", event["args"][-1])
         self.assert_private(result)
         self.env["ACCOUNT_TEST_FAIL_SSH"] = "1"
         rejected = self.shell("enable-staging-test-accounts-remote.sh")
-        self.assertNotEqual(rejected.returncode, 0)
+        self.assertEqual(rejected.returncode, 71)
         self.assert_private(rejected)
 
     def test_compose_start_and_verification_do_not_consume_secret_stdin(self):
@@ -155,20 +158,23 @@ class StagingTestAccountsBoundaryTests(unittest.TestCase):
         release = deployment / "releases" / SHA
         (release / "scripts").mkdir(parents=True)
         (release / "scripts/bootstrap-test-accounts.py").write_text("# fake image boundary\n")
+        (release / "services/d/identity").mkdir(parents=True)
+        (release / "services/d/identity/seed.py").touch()
         (deployment / "current").symlink_to(release, target_is_directory=True)
         (deployment / ".env").write_text("POSTGRES_PASSWORD=fixture\n")
-        result = self.shell("enable-staging-test-accounts.sh", "--course-test-site", "--credentials-stdin", input_text=MAPPING)
+        result = self.shell("enable-staging-test-accounts.sh", "--course-test-site", input_text=self.legacy_value)
         self.assertEqual(result.returncode, 0, result.stderr)
         events = self.events()
         self.assertEqual(len(events), 5)
-        bootstrap = [event for event in events if "/bootstrap-scripts/bootstrap-test-accounts.py" in event["args"]]
+        bootstrap = [event for event in events if "/bootstrap-scripts/bootstrap-test-accounts.py" in event["args"]
+                     and "--verify" not in event["args"]]
         self.assertEqual(len(bootstrap), 1)
-        self.assertEqual(bootstrap[0]["stdin"], MAPPING)
+        self.assertIn("/staging/.env", bootstrap[0]["args"])
         api_updates = [index for index, event in enumerate(events) if "up" in event["args"]
                        and {"d-api", "m1-api", "m3-api"}.issubset(event["args"])]
         web_updates = [index for index, event in enumerate(events) if "up" in event["args"] and "web" in event["args"]]
         verification = [index for index, event in enumerate(events)
-                        if "/bootstrap-scripts/verify-staging-test-accounts.py" in event["args"]]
+                        if "--verify" in event["args"]]
         self.assertEqual(len(api_updates), 1)
         self.assertEqual(len(web_updates), 1)
         self.assertEqual(len(verification), 1)
@@ -179,13 +185,13 @@ class StagingTestAccountsBoundaryTests(unittest.TestCase):
         self.assertIn("--force-recreate", web_arguments, "An unchanged Web environment still needs fresh upstream resolution")
         self.assertIn("--no-deps", web_arguments, "Recreating Web must not recreate its API dependencies again")
         self.assertFalse({"d-api", "m1-api", "m3-api"}.intersection(web_arguments))
-        self.assertTrue(all(event["stdin"] == "" for event in events if event is not bootstrap[0]))
+        self.assertTrue(all(event["stdin"] == "" for event in events))
         self.assert_private(result)
         self.env["ACCOUNT_TEST_VERIFY_FAIL"] = "1"
-        rejected = self.shell("enable-staging-test-accounts.sh", "--course-test-site", "--credentials-stdin", input_text=MAPPING)
+        rejected = self.shell("enable-staging-test-accounts.sh", "--course-test-site", input_text=self.legacy_value)
         self.assertEqual(rejected.returncode, 1)
         additional = self.events()[len(events):]
-        self.assertEqual(sum("/bootstrap-scripts/verify-staging-test-accounts.py" in event["args"]
+        self.assertEqual(sum("--verify" in event["args"]
                              for event in additional), 1, "Password-bearing verification must not be retried")
         self.assert_private(rejected)
 
@@ -193,8 +199,15 @@ class StagingTestAccountsBoundaryTests(unittest.TestCase):
         path, original = self.env_file()
         connection = Connection()
         with patch.object(BOOTSTRAP.psycopg, "connect", return_value=connection):
-            BOOTSTRAP.prepare_config(path)
-        self.assertEqual(path.read_text(), original)
+            initial = BOOTSTRAP.prepare_config(path)
+            saved = path.read_text()
+            repeated = BOOTSTRAP.prepare_config(path)
+        self.assertTrue(saved.startswith(original))
+        self.assertTrue(saved == path.read_text())
+        self.assertTrue(initial == repeated)
+        for key in ("D_DEMO_PASSWORD", "D_BOOTSTRAP_ADMIN_PASSWORD"):
+            self.assertGreaterEqual(len(initial[key]), 32)
+        self.assertTrue(initial["D_DEMO_PASSWORD"] != initial["D_BOOTSTRAP_ADMIN_PASSWORD"])
         self.assertEqual(path.stat().st_mode & 0o777, 0o600)
         self.assertFalse(any("CREATE ROLE" in item or "ALTER ROLE" in item or "CREATE SCHEMA" in item
                              for item in connection.statements), "Existing service configuration must not change database roles")
@@ -250,7 +263,7 @@ module.enable = fake_enable
 raise SystemExit(module.main())
 """)
         arguments = [sys.executable, str(runner), str(ROOT / "scripts/bootstrap-test-accounts.py"),
-                     "--course-test-site", "--env-file", str(self.base / ".env"), "--output", str(self.base / "accounts")]
+                     "--course-test-site", "--env-file", str(self.base / ".env")]
         env = self.env | {"ACCOUNT_LOCK_EVENTS": str(log)}
         children = [subprocess.Popen(arguments, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE) for _ in range(2)]
         try:
