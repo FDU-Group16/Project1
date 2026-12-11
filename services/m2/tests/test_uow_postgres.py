@@ -20,6 +20,20 @@ ROOT = Path(__file__).resolve().parents[3]
 CONFIG = ROOT / "services/m2/alembic.ini"
 
 
+def verify_test_server(engine, url):
+    expected_endpoint = os.environ.get("M2_TEST_SERVER_ENDPOINT", f"{url.host}:{url.port}")
+    with engine.connect() as connection:
+        identity = connection.execute(text(
+            "SELECT current_database(), current_user, host(inet_server_addr()), "
+            "inet_server_port(), r.rolsuper, r.rolcreatedb, r.rolcreaterole, "
+            "current_setting('server_version_num')::int "
+            "FROM pg_roles r WHERE r.rolname = current_user")).one()
+        if (identity[:2] != ("m2_a_test", "m2_a_test")
+                or f"{identity[2]}:{identity[3]}" != expected_endpoint
+                or any(identity[4:7]) or not 180000 <= identity[7] < 190000):
+            raise RuntimeError("Refusing unexpected PostgreSQL test identity/version")
+
+
 class DatabaseConfigurationTests(unittest.TestCase):
     def config(self):
         return {"M2_TEST_DATABASE_CONFIRM": "m2_a_test",
@@ -65,7 +79,8 @@ class DatabaseConfigurationTests(unittest.TestCase):
 
     def test_migration_chain_has_one_head(self):
         script = ScriptDirectory.from_config(Config(str(CONFIG)))
-        self.assertEqual(script.get_heads(), ["0003_creation_keys"])
+        self.assertEqual(script.get_heads(), ["0004_m2_workflow"])
+        self.assertEqual(script.get_revision("0004_m2_workflow").down_revision, "0003_creation_keys")
         self.assertEqual(script.get_revision("0003_creation_keys").down_revision, "0002_applications")
         self.assertEqual(script.get_revision("0002_applications").down_revision, "0001_m2_schema")
         self.assertIsNone(script.get_revision("0001_m2_schema").down_revision)
@@ -80,15 +95,7 @@ class PostgresUnitOfWorkTests(unittest.TestCase):
         cls.engine = create_m2_engine(cls.url)
         cls.addClassCleanup(cls.engine.dispose)
         # Check actual server identity/privilege before migration or test DDL.
-        with cls.engine.connect() as connection:
-            identity = connection.execute(text(
-                "SELECT current_database(), current_user, host(inet_server_addr()), "
-                "inet_server_port(), r.rolsuper, r.rolcreatedb, r.rolcreaterole, "
-                "current_setting('server_version_num')::int "
-                "FROM pg_roles r WHERE r.rolname = current_user")).one()
-            if (identity[:4] != ("m2_a_test", "m2_a_test", "127.0.0.1", cls.url.port)
-                    or any(identity[4:7]) or not 180000 <= identity[7] < 190000):
-                raise RuntimeError("Refusing unexpected PostgreSQL test identity/version")
+        verify_test_server(cls.engine, cls.url)
         cls.migrate()
         cls.factory = create_session_factory(cls.engine)
         cls.table = Table("uow_probe_" + uuid4().hex, MetaData(schema=SCHEMA),
@@ -192,7 +199,7 @@ class PostgresUnitOfWorkTests(unittest.TestCase):
         self.migrate()
         with self.engine.connect() as connection:
             self.assertEqual(connection.execute(text(
-                "SELECT version_num FROM m2.alembic_version")).scalars().all(), ["0003_creation_keys"])
+                "SELECT version_num FROM m2.alembic_version")).scalars().all(), ["0004_m2_workflow"])
             self.assertIsNone(connection.scalar(text("SELECT to_regclass('public.alembic_version')")))
 
 

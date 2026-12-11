@@ -1,15 +1,4 @@
-import type { RouteRecordRaw } from 'vue-router';
+import { applyRoutes } from './apply.routes';
+import { approvalRoutes } from './approval.routes';
 
-export const m2Routes: RouteRecordRaw[] = [
-  {
-    path: '/m2',
-    name: 'm2-home',
-    component: () => import('./pages/ModuleHome.vue'),
-  },
-  {
-    path: '/m2/apply',
-    name: 'm2-draft',
-    component: () => import('./pages/DraftPage.vue'),
-    meta: { title: '准备整室申请' },
-  },
-];
+export const m2Routes = [...applyRoutes, ...approvalRoutes];
