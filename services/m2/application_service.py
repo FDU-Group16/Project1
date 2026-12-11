@@ -54,6 +54,13 @@ def eligible(room, user):
     return room.active and not room.retired and room.roomReservable and room.departmentId in (None, user.departmentId)
 
 
+def is_open(room, start, end):
+    local = start.astimezone(SHANGHAI)
+    midnight = local.replace(hour=0, minute=0, second=0, microsecond=0)
+    return (local.weekday() in room.weekdays and start >= midnight + timedelta(hours=room.openHour)
+            and end <= midnight + timedelta(hours=room.closeHour))
+
+
 def validate(data, room, user, now):
     if not room.active or room.retired or not room.roomReservable:
         raise Problem(422, "ROOM_NOT_APPLICABLE", "该教室未开放整室申请")
@@ -66,9 +73,7 @@ def validate(data, room, user, now):
         raise Problem(422, "LEAD_TIME_TOO_SHORT", "需至少提前 24 小时申请")
     if start > now + timedelta(days=30):
         raise Problem(422, "TOO_FAR_IN_ADVANCE", "最多提前 30 天申请")
-    local = start.astimezone(SHANGHAI)
-    midnight = local.replace(hour=0)
-    if local.weekday() not in room.weekdays or local.hour < room.openHour or end > midnight + timedelta(hours=room.closeHour):
+    if not is_open(room, start, end):
         raise Problem(422, "OUTSIDE_OPENING_HOURS", "该时段超出教室开放时间")
     if data.attendeeCount > room.capacity:
         raise Problem(422, "VALIDATION_FAILED", "attendeeCount 超过教室容量")

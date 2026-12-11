@@ -170,6 +170,16 @@ class ApplicantTests(unittest.TestCase):
         self.assertEqual((replay.status_code, replay.json()), (202, first.json()))
         self.assertEqual(self.call("GET", "applications/" + first.json()["id"]).json()["status"], "PENDING_DEPT")
 
+    def test_M2_02_AC1_opening_filters_use_shanghai_local_day(self):
+        self.d.room.update(openHour=8, closeHour=18, weekdays=[0])
+        def count(start, end):
+            return len(self.call("GET", "rooms", params={"startsAt": start, "endsAt": end}).json()["items"])
+        self.assertEqual(count("2027-01-04T00:00:00Z", "2027-01-04T10:00:00Z"), 1)
+        self.assertEqual(count("2027-01-04T00:00:00Z", "2027-01-04T11:00:00Z"), 0)
+        self.assertEqual(count("2027-01-05T00:00:00Z", "2027-01-05T01:00:00Z"), 0)
+        self.assertEqual(self.call("GET", "rooms", params={"startsAt": "2027-01-04T00:00:00Z"}).status_code, 422)
+        self.assertFalse(self.d.calls)
+
     def test_M2_01_AC4_pending_limit(self):
         for hour in range(48,53):
             self.assertEqual(self.submit(hours=hour).status_code,201)

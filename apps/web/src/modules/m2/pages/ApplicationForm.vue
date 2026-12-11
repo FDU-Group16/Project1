@@ -6,7 +6,7 @@ import { errorMessage } from '../../../shared/api/client';
 import { m2Api, utcFromShanghai, type Room } from '../api';
 const route = useRoute(), router = useRouter();
 const rooms = ref<Room[]>([]), roomId = ref(typeof route.query.room === 'string' ? route.query.room : '');
-const title = ref(''), description = ref(''), activityType = ref('MEETING'), attendeeCount = ref(1), start = ref(''), end = ref('');
+const title = ref(''), description = ref(''), activityType = ref('MEETING'), attendeeCount = ref(1), start = ref(typeof route.query.start === 'string' ? route.query.start : ''), end = ref(typeof route.query.end === 'string' ? route.query.end : '');
 const loading = ref(true), submitting = ref(false), error = ref('');
 const selected = computed(() => rooms.value.find(r => r.id === roomId.value));
 const controller = new AbortController();
