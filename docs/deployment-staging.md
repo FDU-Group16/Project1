@@ -24,8 +24,8 @@
 
 ## 服务器准备
 
-1. 目标主机须能运行 `linux/amd64` 镜像。部署用户须能执行 Docker 和 Compose，系统需有 SSH、`curl`、`tar` 和 `openssl`。允许 GitHub runner 连接 SSH，并允许主机通过 HTTPS 访问 GHCR 及重定向的镜像层下载地址。
-2. 在对应主机上以部署用户运行以下两条命令中的一条。初始化脚本在该用户的 `$HOME/campus-resource-<环境>/.env` 生成随机数据库密码，权限为 `600`，重复执行会保留原文件。[初始化脚本](../scripts/init-staging-env.sh)
+1. 目标主机须能运行 `linux/amd64` 镜像。部署用户须能执行 Docker 和 Compose，系统需有 SSH、`curl`、`tar`、`openssl` 和 Python 3.8 或以上版本（用于初始化私有配置）。允许 GitHub runner 连接 SSH，并允许主机通过 HTTPS 访问 GHCR 及重定向的镜像层下载地址。
+2. 在对应主机上以部署用户运行以下两条命令中的一条。初始化脚本在 `$HOME/campus-resource-<环境>/.env` 生成该环境的私有配置，文件权限为 `600`。激活新版本也会运行此脚本，为旧配置补齐缺项，保留已设置的数据库连接、端口和机密。[初始化脚本](../scripts/init-staging-env.sh)
 
    ```bash
    # dev 主机
@@ -35,7 +35,18 @@
    DEPLOY_ENVIRONMENT=production bash scripts/init-staging-env.sh
    ```
 
-3. 两台主机的 Web 都沿用 `STAGING_WEB_BIND_ADDRESS` 和 `STAGING_WEB_PORT` 配置名，默认通过 SSH 隧道或本机反向代理访问 `127.0.0.1:80`。首次初始化可用 `STAGING_WEB_PORT` 指定其他端口。对已有环境，只需在服务器私有 `.env` 更新该项，下一次激活时由 Compose 应用。API 的 `3101–3104` 端口只绑定回环地址，PostgreSQL 仅在 Compose 网络内可达。Web 的 Nginx 转发 M1、D 和 M3 业务请求，具体路径见 [Nginx 配置](../docker/nginx.conf)。对外域名、TLS 及访问控制需按环境单独配置。[Compose 配置](../compose.staging.yaml)
+3. 两台主机的 Web 都沿用 `STAGING_WEB_BIND_ADDRESS` 和 `STAGING_WEB_PORT` 配置名，默认通过 SSH 隧道或本机反向代理访问 `127.0.0.1:80`。首次初始化可用 `STAGING_WEB_PORT` 指定其他端口。对已有环境，只需在服务器私有 `.env` 更新该项，下一次激活时由 Compose 应用。API 的 `3101–3104` 端口只绑定回环地址，PostgreSQL 仅在 Compose 网络内可达。Web 的 Nginx 转发 M1、D、M2 和 M3 的公开业务请求，其中 `/api/m2/v1/` 的路径原样传到 `m2-api:3102`。对外域名、TLS 及访问控制需按环境单独配置。[Nginx 配置](../docker/nginx.conf) · [Compose 配置](../compose.staging.yaml)
+
+4. M2 API 和 `m2-worker` 共用 `M2_DATABASE_URL`，格式为 `postgresql+psycopg://<角色>:<编码后的密码>@<主机>:<端口>/<数据库>`。使用已有数据库时，先将其专用连接写入服务器私有 `.env`。新环境生成的 URL 指向 `postgres:5432/campus`；数据库负责人需按该凭据预置 `campus_m2` 登录角色和归它所有的 `m2` 模式，核验该角色能执行 M2 的迁移。现有预置脚本只处理 M1、D 和可选的 M3。[M2 连接配置](../services/m2/db.py) · [数据库预置脚本](../scripts/provision-databases.py)
+
+| 私有 `.env` 配置 | 用途 |
+| --- | --- |
+| `D_BASE_URL`、`M1_BASE_URL` | M2 API 和 worker 默认通过 Compose 服务名访问 D 和 M1。 |
+| `D_M1_TOKEN`、`D_M2_TOKEN`、`D_M3_TOKEN`、`M1_M2_TOKEN` | 按调用方隔离凭据。M1 的 `D_NOTIFICATION_TOKEN`、`D_AUDIT_TOKEN` 与 `D_M1_TOKEN` 共用值，旧配置有冲突时需由维护者核对。 |
+| `D_DEMO_PASSWORD`、`D_BOOTSTRAP_ADMIN_PASSWORD` | 分别为演示账号和管理员初始化保留独立的随机密码。 |
+| `D_SMTP_HOST`、`D_SMTP_PORT`、`D_MAIL_FROM` | 默认通过 Compose 内部的 `mailpit:1025` 接收演示邮件，发件地址为 `campus@example.invalid`。 |
+
+在 Web 入口打开 `/mailpit/` 查看演示收件箱，只投递合成邮件。Nginx 代理 Mailpit 的 8025 网页端口；SMTP 1025 和网页 8025 都仅在 Compose 网络内监听。首次部署需能获取 Compose 锁定的 Mailpit 镜像。[环境变量样例](../.env.example)
 
 ## GitHub 环境与 SSH 凭据
 
@@ -58,6 +69,8 @@
 在测试环境，GitHub 在 CI 通过后通过 SSH 上传该提交的源码。dev 按顺序构建 API 和 Web，复用本机 Docker 构建缓存，并按固定 digest 获取 PostgreSQL。首次构建需要访问基础镜像、PyPI 和 npm。构建成功后沿用现有激活与健康检查流程。[dev 构建脚本](../scripts/build-dev-images.sh)
 
 在生产环境，GitHub runner 使用该次运行的 `GITHUB_TOKEN` 发布 API、Web 和固定版本的 PostgreSQL 镜像。发布任务需要 `packages: write`，部署任务需要 `packages: read`。如果已有包未继承仓库访问权限，包维护者需授予当前仓库相应的 Actions 权限。API 与 Web 使用完整提交 SHA 标记，四个 API 服务复用同一镜像。普通 CI 和部署分别使用 `ci-api/ci-web`、`staging-api/staging-web` 构建缓存。[PostgreSQL 上游 digest](../docker/staging-postgres-image.txt) · [镜像复用记录](tasks/2026-10-22-image-reuse.md)
+
+API 镜像在构建时写入 `GIT_SHA`、UTC 构建时间 `BUILT_AT` 和 `APP_VERSION`。可在主机访问四个 API 的 `/version`，核对 `gitSha`、`builtAt` 和 `version`。staging 使用 `dev`；生产构建优先采用该提交已有的版本标签，发布标签稍后创建时从已合并的 `release(infra): vX.Y.Z […]` PR 标题读取版本，其余提交使用 `dev`。[部署工作流](../.github/workflows/deploy-staging.yml)
 
 生产工作流从本次运行的 artifact 读取三个不可变镜像 digest，再经 SSH 把该提交的 `git archive` 和 `images.env` 上传到 `$HOME/campus-resource-<环境>/releases/<提交 SHA>`。主机只拉取缺少的 digest，拉取凭据经 SSH 标准输入传递并保存于临时 Docker 配置目录，脚本退出时清理。[上传脚本](../scripts/deploy-staging-upload.sh) · [镜像拉取脚本](../scripts/pull-staging-images.sh)
 

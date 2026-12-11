@@ -11,9 +11,13 @@ postgres=$(cat docker/staging-postgres-image.txt)
 
 ids=$(mktemp -d)
 trap 'rm -f "$ids/api" "$ids/web"; rmdir "$ids"' EXIT
+built_at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 for target in api web; do
-  docker build --platform linux/amd64 --file "docker/$target.Dockerfile" \
-    --label "org.opencontainers.image.revision=$sha" --iidfile "$ids/$target" .
+  options=(--platform linux/amd64 --file "docker/$target.Dockerfile" --label "org.opencontainers.image.revision=$sha")
+  if [[ "$target" == api ]]; then
+    options+=(--build-arg "GIT_SHA=$sha" --build-arg "BUILT_AT=$built_at" --build-arg APP_VERSION=dev)
+  fi
+  docker build "${options[@]}" --iidfile "$ids/$target" .
 done
 if ! docker image inspect "$postgres" >/dev/null 2>&1; then
   docker pull --platform linux/amd64 "$postgres"

@@ -113,7 +113,11 @@ rollback() {
   exit "$status"
 }
 
+# Upgrade the existing private .env before Compose reads the new release configuration.
+DEPLOY_ENVIRONMENT="$deployment_environment" bash "$release/scripts/init-staging-env.sh"
 compose_for "$release" config --quiet
+# The subsequent offline startup needs Mailpit in the local image cache.
+compose_for "$release" pull --policy missing mailpit
 ln -sfn "$release" "${deployment_root}/.current-next"
 trap rollback ERR
 compose_for "$release" up -d --no-build --pull never --remove-orphans
