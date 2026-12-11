@@ -1,11 +1,12 @@
 """D-03 通知的真实 PostgreSQL 行为测试（需求 D-03-01～D-03-03）。
 
 - 存在 D-01 正式迁移时用其种子逻辑创建收件人；站内信身份响应由本文件的 HTTP 夹具提供；
-- 邮件由本文件内的最小 SMTP 接收器收取，断言收件人、主题与正文；
+- 邮件回归使用本地 SMTP 接收器；Mailpit 验收通过 HTTP 核对真实收件箱；
 - 需要 TEST_D_DATABASE_URL 指向隔离的测试数据库。
 """
 
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack, contextmanager
 from datetime import timedelta
 import email
 from email import policy
@@ -14,13 +15,19 @@ import json
 import os
 from pathlib import Path
 import secrets
+import smtplib
 import socket
 import socketserver
 import string
+import subprocess
+import sys
 import threading
+import time
 import unittest
 from unittest.mock import patch
 import uuid
+from urllib.error import URLError
+from urllib.request import urlopen
 
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -102,6 +109,55 @@ def closed_port() -> int:
     with socket.socket() as probe:
         probe.bind(("127.0.0.1", 0))
         return probe.getsockname()[1]
+
+
+def mailpit_ports() -> tuple[int, int]:
+    with socket.socket() as smtp, socket.socket() as http:
+        smtp.bind(("127.0.0.1", 0))
+        http.bind(("127.0.0.1", 0))
+        return smtp.getsockname()[1], http.getsockname()[1]
+
+
+def mailpit_json(http_port: int, path: str) -> dict:
+    with urlopen(f"http://127.0.0.1:{http_port}/mailpit{path}", timeout=2) as response:
+        return json.load(response)
+
+
+@contextmanager
+def mailpit_running(smtp_port: int, http_port: int):
+    """Own a private inbox for this test. Leaving the context closes its SMTP listener."""
+    smtp = f"127.0.0.1:{smtp_port}"
+    http = f"127.0.0.1:{http_port}"
+    with ExitStack() as cleanup:
+        if binary := os.getenv("TEST_MAILPIT_BINARY"):
+            process = cleanup.enter_context(subprocess.Popen(
+                [binary, "--smtp", smtp, "--listen", http, "--webroot", "/mailpit/",
+                 "--disable-version-check", "--quiet"],
+                env={k: v for k, v in os.environ.items() if not k.startswith("MP_")},
+            ))
+            cleanup.callback(process.terminate)
+        else:
+            container = subprocess.check_output([
+                "docker", "create", "-p", f"{smtp}:1025", "-p", f"{http}:8025",
+                "-e", "MP_WEBROOT=/mailpit/", "-e", "MP_DISABLE_VERSION_CHECK=true",
+                "axllent/mailpit:v1.34.1",
+            ], text=True).strip()
+            cleanup.callback(subprocess.run, ["docker", "rm", "-f", container],
+                             check=True, stdout=subprocess.DEVNULL)
+            subprocess.run(["docker", "start", container], check=True, stdout=subprocess.DEVNULL)
+
+        deadline = time.monotonic() + 15
+        while True:
+            try:
+                mailpit_json(http_port, "/api/v1/messages")
+                with smtplib.SMTP("127.0.0.1", smtp_port, timeout=2):
+                    pass
+                break
+            except (URLError, OSError) as exc:
+                if time.monotonic() >= deadline:
+                    raise RuntimeError("Mailpit SMTP/HTTP did not become ready") from exc
+                time.sleep(0.1)
+        yield
 
 
 @unittest.skipUnless(os.getenv("TEST_D_DATABASE_URL"), "Requires isolated PostgreSQL TEST_D_DATABASE_URL; no in-memory replacement")
@@ -308,6 +364,62 @@ class NotificationTests(unittest.TestCase):
         self.assertEqual(list(self.deliveries(notification)), ["EMAIL"])
 
     # D-03-03 邮件
+
+    @unittest.skipUnless(os.getenv("TEST_MAILPIT_DOCKER") == "1" or os.getenv("TEST_MAILPIT_BINARY"),
+                         "Requires Mailpit via TEST_MAILPIT_DOCKER=1 or TEST_MAILPIT_BINARY")
+    def test_D_03_01_AC1_D_03_03_AC1_AC2_mailpit_delivery_and_recovery(self):
+        smtp_port, http_port = mailpit_ports()
+        self.enterContext(patch.dict(os.environ, D_SMTP_PORT=str(smtp_port)))
+        with db.connection() as conn:
+            recipient = conn.execute("SELECT email FROM users WHERE id = %s", (self.user_a,)).fetchone()["email"]
+
+        def assert_one_mail(payload):
+            mailbox = mailpit_json(http_port, "/api/v1/messages")
+            self.assertEqual(mailbox["total"], 1)
+            message_id = mailbox["messages"][0]["ID"]
+            message = mailpit_json(http_port, f"/api/v1/message/{message_id}")
+            self.assertEqual([to["Address"] for to in message["To"]], [recipient])
+            self.assertEqual(message["Subject"], payload["title"])
+            self.assertIn(payload["body"], message["Text"])
+            self.assertIn(payload["link"], message["Text"])
+
+        with mailpit_running(smtp_port, http_port):
+            data = self.payload()
+            first = self.send(data)
+            self.assertEqual(first.status_code, 202, first.text)
+            receipt = first.json()
+            self.assertEqual((receipt["eventId"], receipt["status"]), (data["eventId"], "accepted"))
+            for _ in range(2):
+                replay = self.send(data)
+                self.assertEqual(replay.status_code, 200, replay.text)
+                self.assertEqual(replay.json(), receipt)
+            inbox = self.client.get("/api/v1/notifications", headers={"Authorization": f"Bearer {self.token_a}"})
+            self.assertEqual(inbox.status_code, 200, inbox.text)
+            self.assertEqual([item["id"] for item in inbox.json()["items"]], [receipt["notificationId"]])
+
+            for _ in range(2):
+                subprocess.run([sys.executable, "-m", "services.d.worker", "--once"], check=True, timeout=30)
+            self.assertEqual(self.deliveries(receipt["notificationId"])["EMAIL"]["status"], "SENT")
+            assert_one_mail(data)
+
+        retry_data = self.payload(title="通知补发验收")
+        retry = self.send(retry_data)
+        self.assertEqual(retry.status_code, 202, retry.text)
+        notification = retry.json()["notificationId"]
+        start = self.later()
+        self.assertEqual(worker.deliver_due_emails(now=start)["retry"], 1)
+        email_row = self.deliveries(notification)["EMAIL"]
+        due = start + timedelta(minutes=1)
+        self.assertEqual((email_row["status"], email_row["attempts"], email_row["next_attempt_at"]), ("PENDING", 1, due))
+
+        with mailpit_running(smtp_port, http_port):
+            self.assertEqual(worker.deliver_due_emails(now=due - timedelta(seconds=1))["sent"], 0)
+            self.assertEqual(mailpit_json(http_port, "/api/v1/messages")["total"], 0)
+            self.assertEqual(worker.deliver_due_emails(now=due)["sent"], 1)
+            self.assertEqual(worker.deliver_due_emails(now=due + timedelta(minutes=1))["sent"], 0)
+            email_row = self.deliveries(notification)["EMAIL"]
+            self.assertEqual((email_row["status"], email_row["attempts"]), ("SENT", 2))
+            assert_one_mail(retry_data)
 
     def test_D_03_03_AC1_email_has_recipient_subject_and_body(self):
         self.send(self.payload())

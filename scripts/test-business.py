@@ -82,6 +82,7 @@ def main():
                 if not env.get(key):
                     raise RuntimeError('External checks require explicit isolated M2_TEST_DATABASE_* configuration')
         else:
+            env["TEST_MAILPIT_DOCKER"] = "1"  # The D suite owns and stops its own private Mailpit.
             container = 'project1-check-' + secrets.token_hex(6)
             secret, m1_password, d_password, m3_password = [secrets.token_hex(24) for _ in range(4)]
             docker('run', '--rm', '-d', '--name', container, '-e', f'POSTGRES_PASSWORD={secret}',
