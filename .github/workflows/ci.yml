@@ -2,13 +2,28 @@ name: CI
 
 on:
   push:
-    branches: [m1, m2, m3, m3-develop, 'codex/**']
+    branches: ['**']
   pull_request:
 
 permissions:
   contents: read
 
 jobs:
+  pr-title:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - name: 检查 PR 标题
+        shell: bash
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          pattern='^(feat|fix|docs|test|refactor|chore|ci|release)\((d|m1|m2|m3|web|infra|docs|ci)\): .+ \[[A-Z0-9-]+(, ?[A-Z0-9-]+)*\]$'
+          if [[ ! "$PR_TITLE" =~ $pattern ]]; then
+            echo '::error::PR 标题应为 <type>(<scope>): <说明> [<需求号>]，例如 ci(infra): 校验 PR 标题 [E-03, E-04]'
+            exit 1
+          fi
+
   scaffold:
     runs-on: ubuntu-latest
     env:

@@ -1,0 +1,32 @@
+# 契约由架构负责人和提供方组共同评审。具体规则须同时列出双方。
+/contracts/                     @Tastezz
+/contracts/m1-*                 @Tastezz @chenye168
+/contracts/m2.*                 @Tastezz @kswyf4126 @STAMONI
+/contracts/m2-*                 @Tastezz @kswyf4126 @STAMONI
+/contracts/m3-*                 @Tastezz @Suzuran-ll @Lemonpro1
+/contracts/d-master-data*       @Tastezz @chenye168
+/contracts/d-config*            @Tastezz @chenye168
+/contracts/d-identity*          @Tastezz @Suzuran-ll @Lemonpro1
+/contracts/test-accounts.md     @Tastezz @Suzuran-ll @Lemonpro1
+/contracts/d-notifications*     @Tastezz @Suzuran-ll @Lemonpro1
+/contracts/d-audit*             @Tastezz @kswyf4126 @STAMONI
+
+# 这两份文档各自涉及多个提供方。
+/contracts/d-dependencies.md            @Tastezz @kswyf4126 @STAMONI @Suzuran-ll @Lemonpro1
+/contracts/m3-directory-dependencies.md  @Tastezz @chenye168 @Suzuran-ll @Lemonpro1
+
+/services/common.py             @Tastezz
+/services/platform.py           @Tastezz
+/apps/web/src/shared/           @Tastezz
+/pyproject.toml                 @Tastezz
+/uv.lock                        @Tastezz
+/apps/web/package*.json         @Tastezz
+
+/services/*/migrations/         @kswyf4126
+/.github/CODEOWNERS             @chenye168
+/.github/workflows/             @chenye168
+/compose*.yaml                  @chenye168
+/docker/                        @chenye168
+/docs/requirements/             @STAMONI
+/AGENTS.md                      @Lemonpro1
+/docs/ai/                       @Lemonpro1
