@@ -10,7 +10,16 @@ export interface Operations { startsAt: string; endsAt: string; totals: Counts; 
 export interface Provenance { id: string; sourceSystem: string; sourceId: string; roomId: string; action: string; createdAt: string; detail: unknown }
 export const statusLabel: Record<Reservation['status'], string> = { RESERVED: '待签到', CHECKED_IN: '已签到', CANCELLED: '已取消', NO_SHOW: '已失约', COMPLETED: '已完成' };
 export const formatTime = (value: string) => new Intl.DateTimeFormat('zh-CN', { timeZone: 'Asia/Shanghai', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(new Date(value));
-export const idempotencyKey = () => crypto.randomUUID();
+export function idempotencyKey(): string {
+  if (typeof crypto.randomUUID === 'function') return crypto.randomUUID();
+
+  // Plain HTTP still exposes getRandomValues. Keep the reservation key a UUIDv4.
+  const bytes = crypto.getRandomValues(new Uint8Array(16));
+  bytes[6] = (bytes[6]! & 0x0f) | 0x40;
+  bytes[8] = (bytes[8]! & 0x3f) | 0x80;
+  const hex = Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('');
+  return [hex.slice(0, 8), hex.slice(8, 12), hex.slice(12, 16), hex.slice(16, 20), hex.slice(20)].join('-');
+}
 export const m1Api = {
   seats: (startsAt: string, endsAt: string, socket: SocketFilter) => request<{ items: Seat[] }>('m1', `/api/v1/seats?${new URLSearchParams({ startsAt, endsAt, socket })}`),
   settings: () => request<BookingSettings>('m1', '/api/v1/settings'),
