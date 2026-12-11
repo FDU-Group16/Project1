@@ -1,5 +1,18 @@
 # D 模块状态与交接
 
+## 2026-12-11 M1A-1 并行开发脚手架（E-01、NFR-07）
+
+- [ASGI 入口](main.py)已注册 D-01、D-03、D-04 的空路由，分别交 M3-A、M3-B、M2-B 补齐子域能力。共用[服务令牌校验](../platform.py)供后续子域路由调用。四个 API 的进程级 [GET /version](../common.py) 返回服务名和构建信息，入口不列入 OpenAPI。本卡沿用现有业务契约版本。
+- [D 迁移入口](migrate.py)复用现有 SQL。[种子入口](seed.py)依次分发身份与房间种子，默认 demo 生成既有的 3 个房间和 18 个座位，prod 跳过演示房间。身份种子由 M3-A 实现。
+- 本机通过 `BUSINESS_TEST_EXTERNAL=1 bash scripts/check.sh`（隔离 PostgreSQL 18.7）。已检查令牌四种场景、四服务版本默认值与环境变量覆盖、D/M1 迁移重复执行、D 两种种子模式及既有变异检查。
+- 本卡协调 D 子域与共用进程入口。北京时间 15:09 从团队 origin 获取并以 `develop@19ccfe7352244485ffde21e4c55a54dbaddf235c` 建立 `chore/scaffold-parallel`。本轮证据来自该任务分支，发布及人工评审待确认。下一步由 M1-B 组织合入窗口，三位子域负责人接手各自路由。
+
+## 2026-10-27：用户授权的公网测试账号
+
+新增独立 [test_accounts](test_accounts/README.md) 适配器，支持密码登录、当前身份、退出撤销与维修人员目录；仅显式 staging/test 启用，默认生产关闭。复用原 PostgreSQL 的 d schema，新增 `002_test_accounts.sql`，账号种子单独幂等执行，原 D-02/M1/M3 数据不重置。
+
+任务、精确临时库存与验证见 [测试账号任务](tasks/2026-10-27-test-accounts.md)；[M3 消费机器清单](../m3/DEPENDENCIES.json) 登记 `D-TEST-ACCOUNTS`。这是临时合成账号，不是 M2 的正式校园 D-01；PROVIDES 保持 not_ready。本机 PostgreSQL 16.2 账号行为测试12项、根检查、真实D/M1/M3密码HTTP全流程及Chrome验收通过；本轮PG18 CI、服务器创建和部署未执行。
+
 更新时间：2026-10-27。D-02 实现随 `m1@0b37222` 按用户授权快进集成至本地 `develop`；[本次集成与推送记录](../../docs/tasks/2026-10-27-m1-develop-integration.md)。D 子域分工已按用户确认登记为确定：M1 负责 D-02，M2 负责 D-01，M3 负责 D-03/D-04；其他 D 能力保持外部依赖，不代表人工契约审查或部署验收。
 
 ## 已实现

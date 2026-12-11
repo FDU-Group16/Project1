@@ -27,7 +27,7 @@ docker compose --profile m1-business exec -T m1-scheduler python -m services.m1.
 bash scripts/activate-staging.sh "$DEPLOY_SHA" --check
 ```
 
-运行脚本默认在 `~/campus-resource-staging`；`STAGING_DEPLOYMENT_ROOT` 可显式指定另一个发布根目录，用于隔离演练。旧发布未定义调度服务时仍可检查/回滚。Docker 镜像的现有 `restart: unless-stopped` 会在周期连续失败退出或进程崩溃后重启，正常 `SIGTERM` 会结束轮询等待、标记 STOPPED；若超过 30 秒停止宽限，容器可能被终止，持久化状态及事件 ID 支持后续重试。
+运行脚本按 `DEPLOY_ENVIRONMENT` 选择 `~/campus-resource-staging` 或 `~/campus-resource-production`。测试环境可用 `STAGING_DEPLOYMENT_ROOT` 指定隔离演练目录，生产环境使用自己的发布目录。旧发布未定义调度服务时仍可检查和回滚。周期连续失败退出或进程崩溃后，Docker 按 `restart: unless-stopped` 重启容器。正常 `SIGTERM` 会结束轮询等待并标记 STOPPED。若超过 30 秒停止宽限，容器可能被终止，持久化状态及事件 ID 支持后续重试。
 
 ## 监测与处置
 

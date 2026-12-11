@@ -1,15 +1,21 @@
-name: Staging deployment
+name: Deployment
 
 on:
   push:
-    branches: [develop]
+    branches: [develop, main]
+    paths-ignore:
+      - '**/*.md'
+      - '**/docs/**'
+      - '*.pdf'
+      - '*.docx'
+      - '*.pptx'
 
 permissions:
   contents: read
 
 jobs:
   scaffold:
-    name: Validate staging
+    name: Validate release
     runs-on: ubuntu-latest
     env:
       UV_CACHE_DIR: .uv-cache
@@ -33,7 +39,8 @@ jobs:
         run: DEPLOY_SHA="$GITHUB_SHA" docker compose --env-file .env.example -f compose.staging.yaml config --quiet
 
   publish-images:
-    name: Publish staging images
+    name: Publish checked images
+    if: github.ref == 'refs/heads/main'
     needs: scaffold
     runs-on: ubuntu-latest
     permissions:
@@ -109,30 +116,38 @@ jobs:
           overwrite: true
           retention-days: 14
 
-  deploy-staging:
-    if: github.event_name == 'push' && github.ref == 'refs/heads/develop'
+  deploy:
+    name: Deploy to ${{ github.ref_name == 'main' && 'production' || 'staging' }}
+    if: >-
+      !cancelled() && needs.scaffold.result == 'success' &&
+      ((github.ref == 'refs/heads/develop' && needs.publish-images.result == 'skipped') ||
+       (github.ref == 'refs/heads/main' && needs.publish-images.result == 'success'))
     needs: [scaffold, publish-images]
     runs-on: ubuntu-latest
     permissions:
       contents: read
       packages: read
-    environment: staging
+    environment: ${{ github.ref_name == 'main' && 'production' || 'staging' }}
+    env:
+      DEPLOY_ENVIRONMENT: ${{ github.ref_name == 'main' && 'production' || 'staging' }}
+      SSH_SECRET_PREFIX: ${{ github.ref_name == 'main' && 'PRODUCTION_SSH' || 'STAGING_SSH' }}
     concurrency:
-      group: campus-resource-staging
+      group: campus-resource-${{ github.ref_name == 'main' && 'production' || 'staging' }}
       cancel-in-progress: false
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
       - name: Download checked image references
+        if: github.ref == 'refs/heads/main'
         uses: actions/download-artifact@v5
         with:
           name: staging-images-${{ github.sha }}
           path: ${{ runner.temp }}/staging-images
-      - name: Prepare staging SSH connection
+      - name: Prepare SSH connection
         env:
-          STAGING_SSH_PRIVATE_KEY: ${{ secrets.STAGING_SSH_PRIVATE_KEY }}
-          STAGING_SSH_KNOWN_HOSTS: ${{ secrets.STAGING_SSH_KNOWN_HOSTS }}
+          STAGING_SSH_PRIVATE_KEY: ${{ secrets[format('{0}_PRIVATE_KEY', env.SSH_SECRET_PREFIX)] }}
+          STAGING_SSH_KNOWN_HOSTS: ${{ secrets[format('{0}_KNOWN_HOSTS', env.SSH_SECRET_PREFIX)] }}
         run: |
           set -euo pipefail
           test -n "$STAGING_SSH_PRIVATE_KEY"
@@ -141,11 +156,19 @@ jobs:
           printf '%s\n' "$STAGING_SSH_PRIVATE_KEY" > "$HOME/.ssh/staging_key"
           printf '%s\n' "$STAGING_SSH_KNOWN_HOSTS" > "$HOME/.ssh/known_hosts"
           chmod 600 "$HOME/.ssh/staging_key" "$HOME/.ssh/known_hosts"
-      - name: Deploy checked commit to staging
+      - name: Build and deploy checked commit on dev
+        if: github.ref == 'refs/heads/develop'
         env:
           STAGING_SSH_HOST: ${{ secrets.STAGING_SSH_HOST }}
           STAGING_SSH_USER: ${{ secrets.STAGING_SSH_USER }}
           STAGING_SSH_PORT: ${{ secrets.STAGING_SSH_PORT }}
+        run: bash scripts/deploy-staging-upload.sh --build-on-dev
+      - name: Deploy checked commit to production
+        if: github.ref == 'refs/heads/main'
+        env:
+          STAGING_SSH_HOST: ${{ secrets[format('{0}_HOST', env.SSH_SECRET_PREFIX)] }}
+          STAGING_SSH_USER: ${{ secrets[format('{0}_USER', env.SSH_SECRET_PREFIX)] }}
+          STAGING_SSH_PORT: ${{ secrets[format('{0}_PORT', env.SSH_SECRET_PREFIX)] }}
           STAGING_REGISTRY_USER: ${{ github.actor }}
           STAGING_REGISTRY_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
@@ -154,3 +177,11 @@ jobs:
           STAGING_POSTGRES_IMAGE="$(cat "$RUNNER_TEMP/staging-images/postgres-image.txt")"
           export STAGING_API_IMAGE STAGING_WEB_IMAGE STAGING_POSTGRES_IMAGE
           bash scripts/deploy-staging-upload.sh
+      - name: Enable optional staging test accounts
+        if: github.ref == 'refs/heads/develop'
+        env:
+          STAGING_SSH_HOST: ${{ secrets.STAGING_SSH_HOST }}
+          STAGING_SSH_USER: ${{ secrets.STAGING_SSH_USER }}
+          STAGING_SSH_PORT: ${{ secrets.STAGING_SSH_PORT }}
+          STAGING_TEST_ACCOUNTS_JSON: ${{ secrets.STAGING_TEST_ACCOUNTS_JSON }}
+        run: bash scripts/enable-staging-test-accounts-remote.sh
