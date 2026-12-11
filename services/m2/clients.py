@@ -3,7 +3,7 @@ from dataclasses import dataclass
 from urllib.parse import quote
 
 import httpx
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 from services.platform import Problem
 
 
@@ -29,7 +29,15 @@ class Room(BaseModel):
     roomReservable: bool
     openHour: int = Field(ge=0, le=23)
     closeHour: int = Field(ge=1, le=24)
-    weekdays: list[int] = Field(min_length=1)
+    weekdays: list[int] = Field(min_length=1, max_length=7)
+
+    @model_validator(mode="after")
+    def check_opening_schedule(self):
+        if self.openHour >= self.closeHour:
+            raise ValueError("Invalid opening hours")
+        if len(set(self.weekdays)) != len(self.weekdays) or any(d not in range(7) for d in self.weekdays):
+            raise ValueError("Invalid opening weekdays")
+        return self
 
 
 @dataclass(frozen=True)
@@ -82,7 +90,7 @@ class Clients:
         if room_id in (".", ".."):
             raise Problem(422, "ROOM_NOT_APPLICABLE", "教室编号无效")
         room = self._get("/internal/v1/rooms/" + quote(room_id, safe=""), Room)
-        if room.id != room_id or room.openHour >= room.closeHour or any(d not in range(7) for d in room.weekdays):
+        if room.id != room_id:
             raise Problem(503, "DEPENDENCY_UNAVAILABLE", "教室资料异常")
         return room
 

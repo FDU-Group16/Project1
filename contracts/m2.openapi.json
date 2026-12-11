@@ -36,6 +36,26 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "startsAt",
+            "in": "query",
+            "description": "按教室开放时段筛选，起止整点需同时提供。",
+            "schema": {
+              "type": "string",
+              "format": "date-time",
+              "pattern": "Z$"
+            }
+          },
+          {
+            "name": "endsAt",
+            "in": "query",
+            "description": "按教室开放时段筛选，起止整点需同时提供。",
+            "schema": {
+              "type": "string",
+              "format": "date-time",
+              "pattern": "Z$"
+            }
           }
         ],
         "responses": {
@@ -501,7 +521,20 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Application"
+                  "type": "object",
+                  "required": [
+                    "id",
+                    "m1Sync"
+                  ],
+                  "properties": {
+                    "id": {
+                      "type": "string",
+                      "format": "uuid"
+                    },
+                    "m1Sync": {
+                      "const": "RELEASING"
+                    }
+                  }
                 }
               }
             }
