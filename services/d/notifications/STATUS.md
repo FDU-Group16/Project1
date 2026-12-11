@@ -22,10 +22,13 @@
 - 变异检查：完全去掉 eventId 去重、重复提交不比较内容、标记已读不校验收件人、重试上限加一，对应测试均失败；只去掉提前查重这一层时测试仍通过，因为数据库唯一约束与 `ON CONFLICT` 仍保证去重。
 - 前端 typecheck 与生产构建通过；契约检查通过。
 - 与 PR #18（`96827a2`）在独立 PostgreSQL 16.16 上联测：3 个 demo 账号通过正式登录和 `/auth/me` 取得实际用户 ID。有邮箱的账号收到站内信及 1 封 SMTP 邮件；停用账号返回 422 `RECIPIENT_INVALID`，无通知落库；无邮箱账号可读站内信，邮件渠道为 `SKIPPED`。邮件由本机测试 SMTP 接收器核验。
+- D-03-01-AC1、D-03-03-AC1/AC2 已用 Mailpit v1.34.1 和隔离 PostgreSQL 16.16 验收。同一事件提交三次，站内信一条，两次独立启动 worker 后仍只收到一封邮件。已从 Mailpit HTTP API 核对收件人、主题、正文和链接。
+- 停止测试专用的 Mailpit 后，首次投递保持 `PENDING`，记录第 1 次尝试并安排一分钟后重试。在相同端口恢复 Mailpit，以可控时钟验证到期前未发送、到期后只收到一封，最终状态为 `SENT`、尝试 2 次。临时跳过 SMTP 发送时，实收封数断言如期失败。
+- 默认 `bash scripts/check.sh` 使用 Docker 运行该验收。使用外部隔离测试库时，设置 `TEST_D_DATABASE_URL` 和 `TEST_MAILPIT_BINARY`（v1.34.1 可执行文件路径）或 `TEST_MAILPIT_DOCKER=1`，再执行 `python -m unittest -v services.d.tests.test_notifications`。
 
 ## 依赖与待办
 
 - D-03 使用 D-01 的 users 表（`id`、`email`、`status`）。存在 `003_identity.sql` 时，通知回归从正式种子创建的测试账号读取实际 ID；合入前的分支仍可用临时表回归。
 - 脚手架已在 `services/d/main.py` 挂载通知路由，D 应用的 OpenAPI 包含内部接收接口和 4 个站内信接口。
-- 部署需要 d-worker 进程与 Mailpit（任务卡 M1B-2）。
+- [staging 部署记录](https://github.com/FDU-Group16/Project1/actions/runs/48748402846/job/149858874264)确认 `04cefd9` 上的 Mailpit 正在运行。该版本的 staging Compose 尚缺独立 `d-worker`，待 M1-B 接入后验证从站内通知到 staging 邮箱的投递。
 - 未做：D-03-04 投递管理页（P1）、D-03-06 通知偏好（P2）。
