@@ -4,7 +4,6 @@ import vue from '@vitejs/plugin-vue';
 export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, '.', '');
   return {
-    base: mode === 'sandbox' ? '/test/' : '/',
     plugins: [vue()],
     preview: { port: 80, strictPort: true },
     server: {

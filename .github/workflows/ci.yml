@@ -42,8 +42,6 @@ jobs:
       - run: uv sync --frozen
       - run: npm --prefix apps/web ci
       - run: bash scripts/check.sh
-      - name: Verify isolated sandbox sessions
-        run: uv run --frozen python -m unittest discover -s docker/role-sandbox -p test_sessions.py -v
       - name: Check staging image deployment behavior
         run: python3 scripts/test-staging-images.py
       - name: Check staging Compose configuration
@@ -76,4 +74,4 @@ jobs:
       - name: Verify staging-only test page with the production Web image
         run: |
           bash scripts/build-staging-web-overlay.sh "$GITHUB_SHA"
-          bash scripts/test-staging-web-route.sh campus-resource-web:ci .staging-web
+          bash scripts/test-staging-web-route.sh campus-resource-web:ci .staging-web/site

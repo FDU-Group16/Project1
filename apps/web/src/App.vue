@@ -2,13 +2,15 @@
 import { computed } from 'vue';
 import { RouterView, useRoute } from 'vue-router';
 import AppLayout from './shared/layouts/AppLayout.vue';
+import { demoAccountsLink } from './shared/dev/link';
 import { auth, hasPermission } from './shared/auth';
 
 const navigation = computed(() => [
-  { label: '首页', to: import.meta.env.MODE === 'sandbox' ? '/home' : '/', icon: 'grid' },
+  { label: '首页', to: '/', icon: 'grid' },
   { label: '座位预约', to: '/m1', icon: 'seat' },
   { label: '整室申请', to: '/m2', icon: 'building' },
   { label: '报修工单', to: '/m3', icon: 'shield' },
+  ...(demoAccountsLink && auth.session ? [demoAccountsLink] : []),
   ...(hasPermission('room:manage') ? [{ label: '空间管理', to: '/d/rooms', icon: 'building' }] : []),
 ]);
 const route = useRoute();

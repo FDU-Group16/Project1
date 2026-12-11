@@ -1,12 +1,4 @@
 import { auth, clearSession } from '../auth/session';
-// A sandbox API request stays under its own gateway and carries only its own Bearer.
-export function fetchApi(path: string, options: RequestInit) {
-  const url = import.meta.env.BASE_URL + 'api' + path;
-  if (import.meta.env.MODE === 'sandbox') {
-    return fetch(url, { ...options, mode: 'same-origin', credentials: 'omit', redirect: 'error' });
-  }
-  return fetch(url, options);
-}
 export class ApiError extends Error {
   constructor(public status: number, public code: string, message: string) { super(message); }
 }
@@ -26,7 +18,7 @@ export async function request<T>(service: 'm1' | 'd' | 'm3', path: string, optio
   else options.signal?.addEventListener('abort', cancel, { once: true });
   const timeout = setTimeout(() => controller.abort(), 15_000);
   try {
-    const response = await fetchApi(`/${service}${path}`, { ...options, headers, signal: controller.signal });
+    const response = await fetch(`/api/${service}${path}`, { ...options, headers, signal: controller.signal });
     if (epoch !== auth.epoch) throw new ApiError(0, 'SESSION_CHANGED', '身份已变更，请重新打开页面。');
     const body = response.status === 204 ? undefined : await response.json().catch(error => {
       if (controller.signal.aborted) throw error;

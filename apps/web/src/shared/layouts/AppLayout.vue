@@ -3,7 +3,6 @@ import { ref, watch } from 'vue';
 import { RouterLink, useRoute } from 'vue-router';
 import AppIcon from '../components/AppIcon.vue';
 import NotificationBell from '../components/NotificationBell.vue';
-import { demoAccountsLink } from '../dev/link';
 import { auth } from '../auth';
 type NavigationItem = { label: string; to: string; icon?: string };
 withDefaults(defineProps<{
@@ -34,19 +33,18 @@ function closeMenu() {
     <a class="skip-link" href="#main-content">跳到主要内容</a>
     <header class="app-header">
       <div class="header-inner">
-        <RouterLink :to="{ name: 'home' }" class="brand" aria-label="校园资源平台首页">
+        <RouterLink to="/" class="brand" aria-label="校园资源平台首页">
           <span class="brand-mark"><AppIcon name="book" :size="23" /></span>
           <span class="brand-text">校园资源<span class="brand-caption">CAMPUS RESOURCE</span></span>
         </RouterLink>
         <nav v-if="!compact" class="top-nav" aria-label="主导航">
           <RouterLink v-for="item in navigation" :key="item.to" :to="item.to" class="top-link" :class="{ 'is-current': isModuleActive(item.to) }" :aria-current="isModuleActive(item.to) ? 'page' : undefined">{{ item.label }}</RouterLink>
-          <a v-if="demoAccountsLink && auth.session" :href="demoAccountsLink.href" class="top-link">{{ demoAccountsLink.label }}</a>
         </nav>
         <NotificationBell v-if="!compact && auth.session" />
         <RouterLink v-if="!compact" :to="{ path: '/login', query: { redirect: route.fullPath } }" class="account-link">
           <span class="account-icon"><AppIcon name="user" :size="17" /></span><span>{{ auth.session?.user.displayName || '登录' }}</span>
         </RouterLink>
-        <RouterLink v-else :to="{ name: 'home' }" class="return-home"><AppIcon name="arrow-left" :size="16" />返回首页</RouterLink>
+        <RouterLink v-else to="/" class="return-home"><AppIcon name="arrow-left" :size="16" />返回首页</RouterLink>
       </div>
     </header>
     <div class="workspace" :class="{ 'has-sidebar': sidebar.length && !compact }">
@@ -71,7 +69,7 @@ function closeMenu() {
       </template>
       <div class="main-column">
         <main id="main-content" tabindex="-1" class="main-content" :class="{ 'main-content--compact': compact }">
-          <div v-if="sectionTitle && !compact" class="breadcrumb" aria-label="当前位置"><RouterLink :to="{ name: 'home' }">校园资源</RouterLink><AppIcon name="chevron-right" :size="13" /><span>{{ sectionTitle }}</span><span v-if="preview" class="breadcrumb-preview">界面示例</span></div>
+          <div v-if="sectionTitle && !compact" class="breadcrumb" aria-label="当前位置"><RouterLink to="/">校园资源</RouterLink><AppIcon name="chevron-right" :size="13" /><span>{{ sectionTitle }}</span><span v-if="preview" class="breadcrumb-preview">界面示例</span></div>
           <div v-if="auth.session?.user.testAccount === true" class="test-account-banner" role="status">课程测试账号：{{ auth.session.user.displayName }}。仅用于功能体验，账号有有效期；请勿填写真实个人信息。</div>
           <slot />
         </main>
