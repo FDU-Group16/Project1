@@ -24,7 +24,12 @@ for mode in production staging; do
   container=$(docker run "${options[@]}" ${mount[@]+"${mount[@]}"} "$image")
   containers+=("$container")
   origin="http://$(docker port "$container" 80/tcp)"
-  curl --noproxy '*' --fail --silent --retry-connrefused --retry 8 "$origin/" >/dev/null
+  # During startup Docker's published port can accept and reset a connection before Nginx listens.
+  for ((attempt=0; attempt<40; attempt++)); do
+    if curl --noproxy '*' --fail --silent --max-time 2 "$origin/" >/dev/null; then break; fi
+    sleep 0.25
+  done
+  if (( attempt == 40 )); then docker logs "$container" >&2; exit 1; fi
   for url in /test /test/ /test/index.html; do
     status=$(curl --noproxy '*' --silent --output /dev/null --write-out '%{http_code}' "$origin$url")
     [[ "$status" == "$expected" ]] || { echo "$mode $url: expected $expected, received $status" >&2; exit 1; }
