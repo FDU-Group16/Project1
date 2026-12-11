@@ -25,7 +25,7 @@ npm --prefix apps/web ci
 uv run python -m services.m1.temporary_dependencies.run_demo
 ```
 
-该显式开发命令生成忽略的随机凭据，创建并保留本机 PostgreSQL，重放 M1/D 各自迁移、幂等导入合成房间/座位，并启动 D、M1、调度器和 Web。浏览器打开 <http://127.0.0.1:5173>，登录页选择合成学生/房间管理员/运营身份。身份和通知/审计是明确标注的开发替身，主数据和预约使用真实 HTTP 与 PostgreSQL。Ctrl+C 停止本次服务，保留数据库；不要删除 `.env.m1-development.json` 后继续使用旧数据库容器。
+该显式开发命令生成忽略的随机凭据，创建并保留本机 PostgreSQL，重放 M1/D 各自迁移、幂等导入合成房间/座位，并启动 D、M1、调度器和 Web。浏览器打开 <http://127.0.0.1/>，登录页选择合成学生/房间管理员/运营身份。身份和通知/审计是明确标注的开发替身，主数据和预约使用真实 HTTP 与 PostgreSQL。Ctrl+C 停止本次服务，保留数据库；不要删除 `.env.m1-development.json` 后继续使用旧数据库容器。
 
 正常配置、提供方缺口及替换说明见 [M1 README](services/m1/README.md)、[D-02 README](services/d/README.md)和[验收计划](services/m1/tasks/2026-10-22-completion.md)。根统一检查现在会创建并删除独立 PostgreSQL 测试容器，验证实际业务、HTTP 集成、账号隔离与关键行为变异，再执行 Vue 检查和构建：
 
@@ -47,7 +47,7 @@ python3 scripts/dev.py
 
 | 服务 | 本地地址 |
 | --- | --- |
-| Web | <http://127.0.0.1:5173> |
+| Web | <http://127.0.0.1/> |
 | M1 API | <http://127.0.0.1:3101/docs> |
 | M2 API | <http://127.0.0.1:3102/docs> |
 | M3 API | <http://127.0.0.1:3103/docs> |
@@ -63,6 +63,8 @@ python3 scripts/dev.py --no-reload
 按 Ctrl+C 统一停止本次服务及子进程。端口冲突会报错，已有服务保持运行；任一启动进程退出会停止本次启动的其他服务。热重载中的代码错误由 Uvicorn 显示，修正后继续重载；`--no-reload` 可直接监控后端应用进程退出。
 
 启动器继承当前终端的环境配置，不读取 `.env`、创建数据库、生成凭据或自动启用开发替身，也不启动 M1 调度器。M1/D-02 业务需要独立数据库和相关依赖配置，见 [M1](services/m1/README.md) 与 [D-02](services/d/README.md)。未配置时健康端点仍可响应，业务请求会失败；本机合成业务演示请使用上方显式 `run_demo` 命令。Vite 已包含公开 API 代理。通用启动器及历史验证见[本地启动任务](docs/tasks/2026-10-22-local-dev.md)，本次协调见[集成记录](docs/tasks/2026-10-27-m1-develop-integration.md)。
+
+通用启动器和 M1 演示启动器默认都监听回环地址的 80 端口。在普通用户无权监听 80 的系统上，可以显式选择空闲高端口，例如 `python3 scripts/dev.py --web-port 9080` 或 `uv run python -m services.m1.temporary_dependencies.run_demo --web-port 9080`。单独运行 Vite 时使用 `npm --prefix apps/web run dev -- --port 9080`。采用这些示例时，Web 入口为 <http://127.0.0.1:9080/>。
 
 也可在安装依赖后分别启动服务：
 
@@ -80,7 +82,7 @@ cp .env.example .env
 docker compose up --build
 ```
 
-Web 地址为 <http://localhost:8080>，四个 API 的 `/healthz` 端口为 3101–3104，PostgreSQL 映射到本机 5433。按 Ctrl+C 停止，再用 `docker compose down` 清理容器。现有 Compose 尚未接好新业务所需的独立数据库账号、真实身份等提供方及调度器；健康响应不代表业务可用。
+Web 默认监听宿主机 80 端口，浏览器打开 <http://localhost/>。如需其他端口，可在本地 `.env` 设置 `WEB_PORT` 后启动 Compose。四个 API 的 `/healthz` 端口为 3101–3104，PostgreSQL 映射到本机 5433。按 Ctrl+C 停止，再用 `docker compose down` 清理容器。现有 Compose 尚未接好新业务所需的独立数据库账号、真实身份等提供方及调度器；健康响应不代表业务可用。
 
 ## 本地验证
 
@@ -102,9 +104,9 @@ python3 scripts/check-dependencies.py --provider D-01 --require-complete
 
 默认检查会列出提供方状态、消费者和待办，并校验登记与源码标记；最后一条用于指定范围的集成验收，仍待接入或清理时返回失败。提供方交付后更新自己的记录，消费方验证并清理后更新自己的记录；具体操作见[依赖交接流程](docs/temporary-dependency-handoff.md)。根检查已包含一致性检查，允许已登记的正常并行开发待办。
 
-## `develop` 测试环境部署
+## 测试与生产环境部署
 
-`develop` 测试部署工作流将检查通过的代码部署到 Linux 服务器并执行健康检查，配置与故障排查见 [测试环境部署](docs/deployment-staging.md)。既有静态界面部署证据见 [Web 交接](apps/web/STATUS.md)；本次 M1/D-02 合入与推送见[集成记录](docs/tasks/2026-10-27-m1-develop-integration.md)；新业务部署可用性仍未验证，发布前需配置独立数据库、真实身份/通知/审计提供方和调度进程并完成联调。
+`develop` 对应测试环境，`main` 对应生产环境。工作流随应用进入对应分支后生效，默认 Web 入口为服务器回环地址的 80 端口。配置、切换记录和验收方法见 [GitHub Actions 部署说明](docs/deployment-staging.md)。既有静态界面部署证据见 [Web 交接](apps/web/STATUS.md)；本次 M1/D-02 合入与推送见[集成记录](docs/tasks/2026-10-27-m1-develop-integration.md)；新业务部署可用性仍未验证，发布前需配置独立数据库、真实身份/通知/审计提供方和调度进程并完成联调。
 
 ## 协作入口
 

@@ -5,8 +5,10 @@ export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, '.', '');
   return {
     plugins: [vue()],
+    preview: { port: 80, strictPort: true },
     server: {
-      port: 5173,
+      port: 80,
+      strictPort: true,
       proxy: {
         // Only public versioned APIs are forwarded. /internal remains inaccessible.
         '^/api/m1/api/v1/': { target: env.M1_PROXY_TARGET || 'http://127.0.0.1:3101', rewrite: path => path.replace(/^\/api\/m1/, '') },

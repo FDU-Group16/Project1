@@ -6,18 +6,23 @@ if [[ ! "$web_bind_address" =~ ^[0-9.]+$ ]]; then
   echo "STAGING_WEB_BIND_ADDRESS must be an IPv4 address" >&2
   exit 1
 fi
-web_port="${STAGING_WEB_PORT:-8080}"
+web_port="${STAGING_WEB_PORT:-80}"
 if [[ ! "$web_port" =~ ^[0-9]{1,5}$ ]] ||
    (( 10#$web_port < 1 || 10#$web_port > 65535 )); then
   echo "STAGING_WEB_PORT must be a TCP port from 1 to 65535" >&2
   exit 1
 fi
 
-deployment_root="${HOME}/campus-resource-staging"
+deployment_environment="${DEPLOY_ENVIRONMENT:-staging}"
+case "$deployment_environment" in
+  staging|production) ;;
+  *) echo "Unknown deployment environment" >&2; exit 1 ;;
+esac
+deployment_root="${HOME}/campus-resource-${deployment_environment}"
 umask 077
 install -d -m 700 "$deployment_root" "$deployment_root/releases"
 if [[ -e "$deployment_root/.env" ]]; then
-  echo "Preserving existing staging .env at $deployment_root/.env"
+  echo "Preserving existing $deployment_environment .env at $deployment_root/.env"
   exit 0
 fi
 
@@ -28,4 +33,4 @@ printf 'POSTGRES_PASSWORD=%s\nSTAGING_WEB_BIND_ADDRESS=%s\nSTAGING_WEB_PORT=%s\n
 chmod 600 "$env_temp"
 mv "$env_temp" "$deployment_root/.env"
 trap - EXIT
-echo "Created private staging .env at $deployment_root/.env"
+echo "Created private $deployment_environment .env at $deployment_root/.env"
