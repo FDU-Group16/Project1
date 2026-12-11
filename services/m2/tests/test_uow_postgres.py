@@ -20,6 +20,20 @@ ROOT = Path(__file__).resolve().parents[3]
 CONFIG = ROOT / "services/m2/alembic.ini"
 
 
+def verify_test_server(engine, url):
+    expected_endpoint = os.environ.get("M2_TEST_SERVER_ENDPOINT", f"{url.host}:{url.port}")
+    with engine.connect() as connection:
+        identity = connection.execute(text(
+            "SELECT current_database(), current_user, host(inet_server_addr()), "
+            "inet_server_port(), r.rolsuper, r.rolcreatedb, r.rolcreaterole, "
+            "current_setting('server_version_num')::int "
+            "FROM pg_roles r WHERE r.rolname = current_user")).one()
+        if (identity[:2] != ("m2_a_test", "m2_a_test")
+                or f"{identity[2]}:{identity[3]}" != expected_endpoint
+                or any(identity[4:7]) or not 180000 <= identity[7] < 190000):
+            raise RuntimeError("Refusing unexpected PostgreSQL test identity/version")
+
+
 class DatabaseConfigurationTests(unittest.TestCase):
     def config(self):
         return {"M2_TEST_DATABASE_CONFIRM": "m2_a_test",
@@ -81,15 +95,7 @@ class PostgresUnitOfWorkTests(unittest.TestCase):
         cls.engine = create_m2_engine(cls.url)
         cls.addClassCleanup(cls.engine.dispose)
         # Check actual server identity/privilege before migration or test DDL.
-        with cls.engine.connect() as connection:
-            identity = connection.execute(text(
-                "SELECT current_database(), current_user, host(inet_server_addr()), "
-                "inet_server_port(), r.rolsuper, r.rolcreatedb, r.rolcreaterole, "
-                "current_setting('server_version_num')::int "
-                "FROM pg_roles r WHERE r.rolname = current_user")).one()
-            if (identity[:4] != ("m2_a_test", "m2_a_test", "127.0.0.1", cls.url.port)
-                    or any(identity[4:7]) or not 180000 <= identity[7] < 190000):
-                raise RuntimeError("Refusing unexpected PostgreSQL test identity/version")
+        verify_test_server(cls.engine, cls.url)
         cls.migrate()
         cls.factory = create_session_factory(cls.engine)
         cls.table = Table("uow_probe_" + uuid4().hex, MetaData(schema=SCHEMA),
