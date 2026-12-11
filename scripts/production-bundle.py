@@ -51,12 +51,20 @@ def record(directory, sha):
     return images
 
 
-def verify_archive(path, images):
-    # Docker load also installs any tags embedded in an archive. Only accept the
-    # four untagged configs that this build exported by ID.
-    expected = set(images.values())
-    configs = {}
-    manifest = None
+MANIFEST_TYPES = {"application/vnd.oci.image.manifest.v1+json",
+                  "application/vnd.docker.distribution.manifest.v2+json"}
+INDEX_TYPES = {"application/vnd.oci.image.index.v1+json",
+               "application/vnd.docker.distribution.manifest.list.v2+json"}
+CONFIG_TYPES = {"application/vnd.oci.image.config.v1+json",
+                "application/vnd.docker.container.image.v1+json"}
+BLOB_PATH = re.compile(r"blobs/sha256/([0-9a-f]{64})|([0-9a-f]{64})\.json")
+MAX_METADATA = 4 * 1024 * 1024
+
+
+def read_archive(path):
+    # Classic Docker calls a config digest the image ID. Containerd uses the
+    # manifest or index digest. Collect their content-addressed metadata in one pass.
+    metadata, files, sizes, documents = {}, {}, {}, {}
     with tarfile.open(path, "r|gz") as archive:
         for member in archive:
             name = member.name
@@ -64,32 +72,116 @@ def verify_archive(path, images):
                 raise ValueError("Unexpected Docker archive member")
             if not member.isfile():
                 continue
-            if name == "manifest.json":
-                if manifest is not None or member.size > 1024 * 1024:
+            if name in files:
+                raise ValueError("Repeated Docker archive member")
+            files[name] = None
+            stream = archive.extractfile(member)
+            if name in ("manifest.json", "index.json"):
+                if member.size > MAX_METADATA:
                     raise ValueError("Invalid Docker save manifest")
-                manifest = json.load(archive.extractfile(member))
-            elif name == "index.json":
-                if member.size > 1024 * 1024:
-                    raise ValueError("Invalid OCI index")
-                index = json.load(archive.extractfile(member))
-                for entry in index.get("manifests", []):
-                    annotations = entry.get("annotations", {})
-                    for key in ("io.containerd.image.name", "org.opencontainers.image.ref.name"):
-                        if annotations.get(key) and annotations[key] not in expected:
-                            raise ValueError("Named OCI images are not permitted")
-            elif "sha256:" + Path(name).name.split(".")[0] in expected:
-                if name in configs or member.size > 4 * 1024 * 1024:
-                    raise ValueError("Invalid Docker image config")
-                raw = archive.extractfile(member).read()
-                config = json.loads(raw)
-                if config.get("os") != "linux" or config.get("architecture") != "amd64":
-                    raise ValueError("Production requires linux/amd64 images")
-                configs[name] = "sha256:" + hashlib.sha256(raw).hexdigest()
-    if not isinstance(manifest, list) or len(manifest) != len(expected):
-        raise ValueError("Docker archive does not contain the expected four images")
-    if any(item.get("RepoTags") for item in manifest) or {configs.get(item.get("Config")) for item in manifest} != expected:
-        raise ValueError("Docker archive image IDs or tags differ from the release record")
+                documents[name] = json.load(stream)
+                continue
+            match = BLOB_PATH.fullmatch(name)
+            if not match:
+                continue
+            digest = "sha256:" + (match.group(1) or match.group(2))
+            hasher = hashlib.sha256()
+            if member.size <= MAX_METADATA:
+                raw = stream.read()
+                hasher.update(raw)
+                if raw.lstrip().startswith(b"{"):
+                    try:
+                        obj = json.loads(raw)
+                    except (ValueError, UnicodeError):
+                        pass  # A small layer may contain arbitrary binary data.
+                    else:
+                        if isinstance(obj, dict):
+                            metadata[digest] = obj
+            else:
+                for block in iter(lambda: stream.read(1024 * 1024), b""):
+                    hasher.update(block)
+            if "sha256:" + hasher.hexdigest() != digest:
+                raise ValueError("Docker archive content digest mismatch")
+            sizes[digest] = member.size
+            files[name] = digest
+    return documents, files, sizes, metadata
 
+
+def verify_archive(path, images):
+    expected = set(images.values())
+    documents, files, sizes, metadata = read_archive(path)
+    manifests = documents.get("manifest.json")
+    if not isinstance(manifests, list) or len(manifests) != len(expected):
+        raise ValueError("Docker archive does not contain the expected four images")
+    layers_by_config = {}
+    for item in manifests:
+        if item.get("RepoTags"):
+            raise ValueError("Named Docker images are not permitted")
+        digest = files.get(item["Config"])
+        config = metadata.get(digest, {})
+        if config.get("os") != "linux" or config.get("architecture") != "amd64":
+            raise ValueError("Production requires linux/amd64 images")
+        if digest in layers_by_config:
+            raise ValueError("Duplicate Docker image config")
+        layers_by_config[digest] = [files[layer] for layer in item.get("Layers") or []]
+
+    def checked_digest(descriptor):
+        digest = descriptor["digest"]
+        if not ID.fullmatch(digest) or sizes.get(digest) != descriptor["size"]:
+            raise ValueError("Missing or mismatched OCI descriptor")
+        annotations = descriptor.get("annotations", {})
+        for key in ("io.containerd.image.name", "org.opencontainers.image.ref.name"):
+            if annotations.get(key) and annotations[key] not in expected:
+                raise ValueError("Named OCI images are not permitted")
+        return digest
+
+    def inspect_root(descriptor):
+        chain = []
+        while True:
+            root = checked_digest(descriptor)
+            if root in chain:
+                raise ValueError("Invalid OCI index chain")
+            chain.append(root)
+            document = metadata[root]
+            if document.get("schemaVersion") != 2:
+                raise ValueError("Invalid OCI image descriptor")
+            media_type = descriptor["mediaType"]
+            if media_type in INDEX_TYPES:
+                children = document["manifests"]
+                if len(children) != 1:
+                    raise ValueError("Expected a single-platform production image")
+                descriptor = children[0]
+                continue
+            if media_type not in MANIFEST_TYPES or document["config"]["mediaType"] not in CONFIG_TYPES:
+                raise ValueError("Unexpected OCI image manifest type")
+            config = checked_digest(document["config"])
+            layer_digests = [checked_digest(layer) for layer in document["layers"]]
+            if config not in layers_by_config or layer_digests != layers_by_config[config]:
+                raise ValueError("OCI manifest differs from Docker save manifest")
+            return [*chain, config]
+
+    chains = []
+    if "index.json" in documents:
+        index = documents["index.json"]
+        if index.get("schemaVersion") != 2 or not isinstance(index["manifests"], list):
+            raise ValueError("Invalid OCI index")
+        chains = [inspect_root(entry) for entry in index["manifests"]]
+        if len({chain[-1] for chain in chains}) != len(chains):
+            raise ValueError("Repeated OCI image")
+    # Some classic engines write all four entries into manifest.json but
+    # advertise just one in index.json. A classic ID directly pins its config.
+    indexed = {chain[-1] for chain in chains}
+    chains.extend([digest] for digest in layers_by_config if digest not in indexed)
+    alternatives = {}
+    for chain in chains:
+        matches = expected.intersection(chain)
+        if len(matches) != 1:
+            raise ValueError("Docker archive image IDs differ from the release record")
+        recorded = matches.pop()
+        alternatives[recorded] = chain
+    if alternatives.keys() != expected or {chain[-1] for chain in chains} != layers_by_config.keys():
+        raise ValueError("Docker archive image IDs differ from the release record")
+    return alternatives
 
 def create(directory, sha):
     if directory.exists():
@@ -129,11 +221,25 @@ def restore_aliases(images, sha):
 def install(directory, sha):
     images = record(directory, sha)
     archive = directory / "images.tar.gz"
-    verify_archive(archive, images)
+    alternatives = verify_archive(archive, images)
     subprocess.run(["docker", "image", "load", "-i", str(archive)], check=True)
-    if any(inspect(images[kind], "revision") != sha for kind in ("api", "web")):
+    loaded = {}
+    for kind, recorded in images.items():
+        # The source and target engines can expose different IDs for identical
+        # archive bytes. Try only the root, manifest and config that we verified.
+        for candidate in dict.fromkeys([recorded, *alternatives[recorded]]):
+            try:
+                actual = inspect(candidate)
+            except subprocess.CalledProcessError:
+                continue
+            if actual in alternatives[recorded]:
+                loaded[kind] = actual
+                break
+        else:
+            raise ValueError("Could not resolve the loaded " + kind + " image")
+    if any(inspect(loaded[kind], "revision") != sha for kind in ("api", "web")):
         raise ValueError("Loaded Web/API images are for a different revision")
-    restore_aliases(images, sha)
+    restore_aliases(loaded, sha)
 
 
 def legacy(directory, sha, repository):

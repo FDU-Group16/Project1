@@ -1,57 +1,39 @@
-name: Deployment
+name: CI and deployment
 
 on:
   push:
     branches: [develop, main]
-    paths-ignore:
-      - '**/*.md'
-      - '**/docs/**'
-      - '*.pdf'
-      - '*.docx'
-      - '*.pptx'
 
 permissions:
   contents: read
 
 jobs:
-  scaffold:
-    name: Validate release
+  ci:
+    name: CI
+    uses: ./.github/workflows/ci.yml
+
+  changes:
+    name: Check deployment paths
+    needs: ci
     runs-on: ubuntu-latest
-    env:
-      UV_CACHE_DIR: .uv-cache
+    outputs:
+      deploy: ${{ steps.paths.outputs.deploy }}
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
         with:
-          python-version: '3.12'
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '24'
-          cache: npm
-          cache-dependency-path: apps/web/package-lock.json
-      - run: python -m pip install uv==0.10.0
-      - run: uv sync --frozen
-      - run: npm --prefix apps/web ci
-      - run: bash scripts/check.sh
-      - name: Check staging image deployment behavior
-        run: |
-          python3 scripts/test-staging-images.py
-          python3 scripts/test-offline-release.py
-      - name: Check authorized staging role selection
-        run: |
-          docker pull --platform linux/amd64 postgres:18-alpine
-          PYTHONPATH=. uv run --frozen python docker/staging-picker/test_picker.py
-      - name: Validate production and staging Compose configurations
+          fetch-depth: 0
+          persist-credentials: false
+      - id: paths
         env:
-          DEPLOY_SHA: ${{ github.sha }}
+          BEFORE: ${{ github.event.before }}
         run: |
-          docker compose --env-file .env.example -f compose.staging.yaml config --quiet
-          docker compose --env-file .env.example -f compose.staging.yaml -f compose.staging-web.yaml config --quiet
+          deploy=$(bash scripts/has-deploy-changes.sh "$BEFORE" "$GITHUB_SHA")
+          echo "deploy=$deploy" >> "$GITHUB_OUTPUT"
 
   build-main:
     name: Request exact main build on dev
-    if: github.ref == 'refs/heads/main'
-    needs: scaffold
+    if: github.ref == 'refs/heads/main' && needs.changes.outputs.deploy == 'true'
+    needs: changes
     runs-on: ubuntu-latest
     timeout-minutes: 65
     permissions:
@@ -88,10 +70,11 @@ jobs:
   deploy:
     name: Deploy to ${{ github.ref_name == 'main' && 'production' || 'staging' }}
     if: >-
-      !cancelled() && needs.scaffold.result == 'success' &&
+      !cancelled() && needs.ci.result == 'success' && needs.changes.result == 'success' &&
+      needs.changes.outputs.deploy == 'true' &&
       ((github.ref == 'refs/heads/develop' && needs.build-main.result == 'skipped') ||
        (github.ref == 'refs/heads/main' && needs.build-main.result == 'success'))
-    needs: [scaffold, build-main]
+    needs: [ci, changes, build-main]
     runs-on: ubuntu-latest
     permissions:
       contents: read

@@ -35,6 +35,103 @@ def fixture_tar(text):
     return archive.getvalue()
 
 
+class SyntheticArchiveTests(unittest.TestCase):
+    """Verify archives from both Docker stores without invoking a daemon."""
+
+    def verify_fixture(self, layout, *, platform="linux/amd64", corrupt=None,
+                       repo_tag=None, oci_name=None):
+        sha = "1" * 40
+        media = "application/vnd.oci.image."
+        files = {}
+        ids = {}
+        manifests = []
+        docker_manifest = []
+
+        def blob(document, media_type):
+            raw = json.dumps(document).encode()
+            digest = hashlib.sha256(raw).hexdigest()
+            path = f"blobs/sha256/{digest}"
+            files[path] = raw
+            return {"mediaType": media + media_type, "digest": "sha256:" + digest,
+                    "size": len(raw)}, path
+
+        for kind in KINDS:
+            system, architecture = (platform if kind == "api" else "linux/amd64").split("/")
+            config, config_path = blob({
+                "architecture": architecture, "os": system,
+                "config": {"Env": [f"KIND={kind}"]}, "rootfs": {"type": "layers", "diff_ids": []},
+            }, "config.v1+json")
+            if layout == "classic":
+                filename = config["digest"].split(":")[1] + ".json"
+                files[filename] = files.pop(config_path)
+                config_path = filename
+                target = config
+            else:
+                target, manifest_path = blob({
+                    "schemaVersion": 2, "mediaType": media + "manifest.v1+json",
+                    "config": config, "layers": [],
+                }, "manifest.v1+json")
+                if kind == "api" and corrupt == "manifest":
+                    files[manifest_path] = files[manifest_path].replace(b": ", b":\t", 1)
+                if layout == "index":
+                    target["platform"] = {"os": "linux", "architecture": "amd64"}
+                    target, index_path = blob({
+                        "schemaVersion": 2, "mediaType": media + "index.v1+json", "manifests": [target],
+                    }, "index.v1+json")
+                    if kind == "api" and corrupt == "index":
+                        files[index_path] = files[index_path].replace(b": ", b":\t", 1)
+                if kind == "api" and oci_name:
+                    target["annotations"] = {"io.containerd.image.name": oci_name}
+                manifests.append(target)
+            if kind == "api" and corrupt == "config":
+                files[config_path] = files[config_path].replace(b": ", b":\t", 1)
+            ids[kind] = target["digest"]
+            tags = [repo_tag.format(id=ids[kind])] if kind == "api" and repo_tag else None
+            docker_manifest.append({"Config": config_path, "RepoTags": tags, "Layers": []})
+
+        files["manifest.json"] = json.dumps(docker_manifest).encode()
+        if layout != "classic":
+            files["oci-layout"] = b'{"imageLayoutVersion":"1.0.0"}'
+            files["index.json"] = json.dumps({
+                "schemaVersion": 2, "mediaType": media + "index.v1+json", "manifests": manifests,
+            }).encode()
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            archive = root / "images.tar.gz"
+            with tarfile.open(archive, "w:gz") as tar:
+                for name, value in files.items():
+                    member = tarfile.TarInfo(name)
+                    member.size = len(value)
+                    tar.addfile(member, io.BytesIO(value))
+            (root / "release.json").write_text(json.dumps({
+                "schema": 1, "sha": sha, "images": ids,
+                "archiveSha256": hashlib.sha256(archive.read_bytes()).hexdigest(),
+            }))
+            return subprocess.run([sys.executable, str(HELPER), "verify", sha, temp], text=True,
+                                  env=dict(os.environ, PATH=""), capture_output=True)
+
+    def test_verifies_classic_config_and_containerd_manifest_or_index_ids(self):
+        for layout in ("classic", "manifest", "index"):
+            with self.subTest(layout=layout):
+                result = self.verify_fixture(layout)
+                self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_rejects_wrong_platform_corrupt_content_and_embedded_names(self):
+        cases = [
+            ("classic", {"platform": "linux/arm64"}), ("index", {"platform": "linux/arm64"}),
+            ("manifest", {"platform": "windows/amd64"}),
+            ("classic", {"corrupt": "config"}), ("index", {"corrupt": "config"}),
+            ("index", {"corrupt": "manifest"}), ("index", {"corrupt": "index"}),
+            ("manifest", {"repo_tag": "fixture:latest"}),
+            ("index", {"repo_tag": "{id}"}),
+            ("index", {"oci_name": "docker.io/library/fixture:latest"}),
+        ]
+        for layout, changes in cases:
+            with self.subTest(layout=layout, changes=changes):
+                result = self.verify_fixture(layout, **changes)
+                self.assertNotEqual(result.returncode, 0, "invalid production bundle passed verification")
+
+
 DOCKER_WRAPPER = """#!/usr/bin/env python3
 import json, os, sys
 from pathlib import Path
