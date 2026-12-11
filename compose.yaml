@@ -4,10 +4,21 @@ x-api: &api
   build:
     context: .
     dockerfile: docker/api.Dockerfile
+    args:
+      GIT_SHA: ${GIT_SHA:-unknown}
+      BUILT_AT: ${BUILT_AT:-}
+      APP_VERSION: ${APP_VERSION:-dev}
   restart: unless-stopped
   depends_on:
     postgres:
       condition: service_healthy
+
+x-m2-environment: &m2-environment
+  M2_DATABASE_URL: ${M2_DATABASE_URL:-}
+  D_BASE_URL: ${D_BASE_URL:-http://d-api:3104}
+  M1_BASE_URL: ${M1_BASE_URL:-http://m1-api:3101}
+  D_M2_TOKEN: ${D_M2_TOKEN:-}
+  M1_M2_TOKEN: ${M1_M2_TOKEN:-}
 
 services:
   postgres:
@@ -26,6 +37,12 @@ services:
       timeout: 3s
       retries: 10
 
+  mailpit:
+    image: axllent/mailpit:v1.34.1
+    restart: unless-stopped
+    environment:
+      MP_WEBROOT: /mailpit/
+
   m1-api:
     <<: *api
     environment:
@@ -38,6 +55,8 @@ services:
       M1_M2_TOKEN: ${M1_M2_TOKEN:-}
       M1_M3_TOKEN: ${M3_M1_TOKEN:-}
       M1_CHECKIN_SECRET: ${M1_CHECKIN_SECRET:-}
+      D_NOTIFICATION_TOKEN: ${D_M1_TOKEN:-}
+      D_AUDIT_TOKEN: ${D_M1_TOKEN:-}
     ports:
       - "3101:3101"
 
@@ -50,8 +69,9 @@ services:
       M1_DATABASE_URL: ${M1_DATABASE_URL:-}
       M1_SCHEDULER_ID: "m1-scheduler"
       D_BASE_URL: "http://d-api:3104"
-      D_NOTIFICATION_TOKEN: ${D_NOTIFICATION_TOKEN:-}
-      D_AUDIT_TOKEN: ${D_AUDIT_TOKEN:-}
+      D_M1_TOKEN: ${D_M1_TOKEN:-}
+      D_NOTIFICATION_TOKEN: ${D_M1_TOKEN:-}
+      D_AUDIT_TOKEN: ${D_M1_TOKEN:-}
     stop_grace_period: 30s
     healthcheck:
       test: ["CMD", "python", "-m", "services.m1.scheduler", "--healthcheck"]
@@ -63,10 +83,28 @@ services:
   m2-api:
     <<: *api
     environment:
+      <<: *m2-environment
       APP_MODULE: "services.m2.main:app"
       PORT: "3102"
     ports:
       - "3102:3102"
+
+  m2-worker:
+    # Compose builds this project-scoped image for m2-api.
+    image: ${COMPOSE_PROJECT_NAME}-m2-api
+    pull_policy: never
+    restart: unless-stopped
+    depends_on:
+      m2-api:
+        condition: service_started
+    command: ["python", "-m", "services.m2.worker"]
+    environment: *m2-environment
+    healthcheck:
+      # The worker runs as PID 1 and provides no HTTP or heartbeat endpoint.
+      test: ["CMD", "grep", "-Fzxq", "services.m2.worker", "/proc/1/cmdline"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
 
   m3-api:
     <<: *api
@@ -80,6 +118,7 @@ services:
       D_BASE_URL: "http://d-api:3104"
       M3_M1_BASE_URL: "http://m1-api:3101"
       M3_M1_TOKEN: ${M3_M1_TOKEN:-}
+      D_M3_TOKEN: ${D_M3_TOKEN:-}
     ports:
       - "3103:3103"
 
@@ -87,6 +126,13 @@ services:
     <<: *api
     environment:
       APP_MODULE: "services.d.main:app"
+      D_M2_TOKEN: ${D_M2_TOKEN:-}
+      D_M3_TOKEN: ${D_M3_TOKEN:-}
+      D_DEMO_PASSWORD: ${D_DEMO_PASSWORD:-}
+      D_BOOTSTRAP_ADMIN_PASSWORD: ${D_BOOTSTRAP_ADMIN_PASSWORD:-}
+      D_SMTP_HOST: ${D_SMTP_HOST:-mailpit}
+      D_SMTP_PORT: ${D_SMTP_PORT:-1025}
+      D_MAIL_FROM: ${D_MAIL_FROM:-campus@example.invalid}
       PORT: "3104"
       APP_ENV: "production"
       D_DATABASE_URL: ${D_DATABASE_URL:-}
@@ -97,6 +143,10 @@ services:
 
   web:
     depends_on:
+      m2-api:
+        condition: service_started
+      mailpit:
+        condition: service_started
       m1-api:
         condition: service_started
       d-api:
