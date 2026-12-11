@@ -171,3 +171,55 @@ class IdentityAdminTests(unittest.TestCase):
         self.assertEqual(self.call("PATCH", "roles/REPORT", {"permissions": ["invented"]}).status_code, 422)
         self.assertEqual(self.call("PATCH", path, {"roles": ["STUDENT"]}).status_code, 200)
         self.assertEqual(self.call("DELETE", "roles/REPORT").status_code, 204)
+
+    def test_D_01_04_AC7_D_01_06_R6_admin_changes_have_one_redacted_event_each(self):
+        with self.db.connection() as conn:
+            since = conn.execute("SELECT clock_timestamp() AS t").fetchone()["t"]
+        role = {"code": "READER", "name": "运营查看", "permissions": ["operations:read"]}
+        self.assertEqual(self.call("POST", "roles", role).status_code, 201)
+        user = self.create_user().json()
+        path = "users/" + user["id"]
+        self.assertEqual(self.call("PATCH", path, {"roles": ["READER"], "email": "test-ac7@example.edu"}).status_code, 200)
+        self.assertEqual(self.call("PATCH", "roles/READER", {"permissions": ["repair:report"]}).status_code, 200)
+        self.assertEqual(self.call("DELETE", "roles/READER").status_code, 409)
+        self.assertEqual(self.call("POST", path + "/disable").status_code, 200)
+        self.assertEqual(self.call("POST", path + "/enable").status_code, 200)
+        reset = self.call("POST", path + "/reset-password").json()
+        self.assertEqual(self.call("PATCH", path, {"roles": ["STUDENT"]}).status_code, 200)
+        self.assertEqual(self.call("DELETE", "roles/READER").status_code, 204)
+        with self.db.connection() as conn:
+            events = conn.execute("""
+                SELECT actor_id, target_id, action, detail, result FROM audit_events
+                WHERE source_system='D' AND received_at >= %s AND target_id IN (%s, %s)
+                ORDER BY received_at
+            """, (since, user["id"], role["code"])).fetchall()
+        self.assertEqual([r["action"] for r in events], [
+            "d.role.create", "d.user.create", "d.user.update", "d.role.update",
+            "d.user.disable", "d.user.enable", "d.user.reset_password", "d.user.update", "d.role.delete",
+        ])
+        self.assertTrue(all(r["actor_id"] == self.admin_id and r["result"] == "SUCCESS" for r in events))
+        self.assertEqual(events[2]["target_id"], user["id"])
+        self.assertCountEqual(events[2]["detail"]["changedFields"], ["email", "roles"])
+        self.assertEqual(events[2]["detail"]["oldRoles"], ["STUDENT"])
+        self.assertEqual(events[2]["detail"]["newRoles"], ["READER"])
+        self.assertEqual(events[3]["detail"]["addedPermissions"], ["repair:report"])
+        self.assertEqual(events[3]["detail"]["removedPermissions"], ["operations:read"])
+        for value in (user["initialPassword"], reset["initialPassword"], self.admin["Authorization"].split()[1],
+                      "test-ac7@example.edu"):
+            self.assertFalse(value in repr(events), "Private account or credential data reached the audit log")
+
+    def test_D_01_06_R6_role_creation_rolls_back_when_audit_write_fails(self):
+        # Reject this one test role's audit INSERT in PostgreSQL, exercising the real commit boundary.
+        with self.db.connection() as conn:
+            conn.execute("""ALTER TABLE audit_events ADD CONSTRAINT identity_test_reject_role
+                            CHECK (action <> 'd.role.create' OR target_id <> 'ROLLBACK_TEST') NOT VALID""")
+        try:
+            with TestClient(create_app(), raise_server_exceptions=False) as client:
+                result = client.post("/api/v1/roles", headers=self.admin, json={
+                    "code": "ROLLBACK_TEST", "name": "回滚测试", "permissions": ["operations:read"],
+                })
+            self.assertGreaterEqual(result.status_code, 500)
+            self.assertEqual(self.call("GET", "roles/ROLLBACK_TEST").status_code, 404)
+        finally:
+            with self.db.connection() as conn:
+                conn.execute("ALTER TABLE audit_events DROP CONSTRAINT identity_test_reject_role")

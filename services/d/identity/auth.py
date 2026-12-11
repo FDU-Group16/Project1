@@ -11,6 +11,7 @@ from fastapi.responses import JSONResponse
 from fastapi.routing import APIRoute
 from services.platform import Database, Problem, utc_text, utcnow
 
+from .audit_log import login_failure, write_event
 from .security import matches, new_token, token_digest
 
 db = Database("d")
@@ -66,14 +67,13 @@ def _lock_bucket(conn, kind, value):
     return conn.execute("SELECT * FROM login_limits WHERE bucket=%s FOR UPDATE", (key,)).fetchone()
 
 
-def _check_ip(source):
-    with db.connection() as conn:
-        bucket = _lock_bucket(conn, "ip", source)
-        now = utcnow()
-        attempts = [t for t in bucket["attempts"] if t > now - IP_WINDOW]
-        if len(attempts) >= 20:
-            raise RateLimited(attempts[0] + IP_WINDOW - now)
-        conn.execute("UPDATE login_limits SET attempts=%s WHERE bucket=%s", (attempts + [now], bucket["bucket"]))
+def _record_ip_attempt(conn, source, now):
+    bucket = _lock_bucket(conn, "ip", source)
+    attempts = [t for t in bucket["attempts"] if t > now - IP_WINDOW]
+    if len(attempts) >= 20:
+        return RateLimited(attempts[0] + IP_WINDOW - now)
+    conn.execute("UPDATE login_limits SET attempts=%s WHERE bucket=%s", (attempts + [now], bucket["bucket"]))
+    return None
 
 
 def _session_digest(request):
@@ -108,44 +108,70 @@ def current_user(request: Request):
 
 
 def login(request, username, password):
-    _check_ip(request.client.host if request.client else "unknown")
-    if not re.fullmatch("[A-Za-z0-9_-]{3,32}", username):
-        raise Problem(422, "VALIDATION_FAILED", "用户名须为 3–32 位字母、数字、下划线或连字符")
-    username = username.lower()
     with db.connection() as conn:
-        bucket = _lock_bucket(conn, "username", username)
         now = utcnow()
-        if bucket["locked_until"] and bucket["locked_until"] > now:
-            raise RateLimited(bucket["locked_until"] - now)
-        user = conn.execute("""SELECT id, status, password_salt, password_hash, password_iterations
-                               FROM users WHERE username=%s FOR UPDATE""", (username,)).fetchone()
-        if matches(password, user) and user["status"] == "ACTIVE":
-            ttl = int(os.getenv("D_SESSION_TTL_MINUTES", "120"))
-            if ttl < 1:
-                raise ValueError("D_SESSION_TTL_MINUTES must be positive")
-            expires = now + timedelta(minutes=ttl)
-            token = new_token()
-            digest = token_digest(token)
-            conn.execute("INSERT INTO sessions(token_digest,user_id,created_at,expires_at) VALUES (%s,%s,%s,%s)",
-                         (digest, user["id"], now, expires))
-            return {"accessToken": token, "expiresAt": utc_text(expires), "user": _session_user(conn, digest)}
+        source = request.client.host if request.client else "unknown"
+        outcome = _record_ip_attempt(conn, source, now)
+        if outcome is not None:
+            login_failure(conn, "RATE_LIMITED", now)
+        elif not re.fullmatch("[A-Za-z0-9_-]{3,32}", username):
+            outcome = Problem(422, "VALIDATION_FAILED", "用户名须为 3–32 位字母、数字、下划线或连字符")
+        else:
+            outcome = _password_login(conn, username.lower(), password, now)
 
-        attempts = [t for t in bucket["attempts"] if t > now - USER_WINDOW] + [now]
-        locked_until = now + USER_WINDOW if len(attempts) >= 5 else None
-        conn.execute("UPDATE login_limits SET attempts=%s, locked_until=%s WHERE bucket=%s",
-                     (attempts, locked_until, bucket["bucket"]))
-    # Count failures in their own committed transaction before returning the same public error.
-    raise Problem(401, "AUTH_INVALID_CREDENTIALS", "用户名或密码错误")
+    # The response may be an error even when counters and the audit event must commit.
+    if isinstance(outcome, Problem):
+        raise outcome
+    return outcome
+
+
+def _password_login(conn, username, password, now):
+    bucket = _lock_bucket(conn, "username", username)
+    if bucket["locked_until"] and bucket["locked_until"] > now:
+        login_failure(conn, "RATE_LIMITED", now)
+        return RateLimited(bucket["locked_until"] - now)
+    user = conn.execute("""SELECT id, status, password_salt, password_hash, password_iterations
+                           FROM users WHERE username=%s FOR UPDATE""", (username,)).fetchone()
+    if matches(password, user) and user["status"] == "ACTIVE":
+        ttl = int(os.getenv("D_SESSION_TTL_MINUTES", "120"))
+        if ttl < 1:
+            raise ValueError("D_SESSION_TTL_MINUTES must be positive")
+        expires = now + timedelta(minutes=ttl)
+        token = new_token()
+        digest = token_digest(token)
+        conn.execute("INSERT INTO sessions(token_digest,user_id,created_at,expires_at) VALUES (%s,%s,%s,%s)",
+                     (digest, user["id"], now, expires))
+        actor = _session_user(conn, digest)
+        write_event(conn, actor, "d.auth.login", "user", actor["id"], {}, occurred_at=now)
+        return {"accessToken": token, "expiresAt": utc_text(expires), "user": actor}
+
+    attempts = [t for t in bucket["attempts"] if t > now - USER_WINDOW] + [now]
+    locked_until = now + USER_WINDOW if len(attempts) >= 5 else None
+    conn.execute("UPDATE login_limits SET attempts=%s, locked_until=%s WHERE bucket=%s",
+                 (attempts, locked_until, bucket["bucket"]))
+    reason = "BAD_PASSWORD"
+    if user is None:
+        reason = "UNKNOWN_USER"
+    elif user["status"] == "DISABLED":
+        reason = "DISABLED"
+    login_failure(conn, reason, now, user)
+    return Problem(401, "AUTH_INVALID_CREDENTIALS", "用户名或密码错误")
 
 
 def logout(request):
     digest = _session_digest(request)
     now = utcnow()
     with db.connection() as conn:
-        result = conn.execute("""UPDATE sessions s SET revoked_at=COALESCE(s.revoked_at,%s) FROM users u
-            WHERE u.id=s.user_id AND s.token_digest=%s
-              AND (s.revoked_at IS NOT NULL OR (s.expires_at>%s AND u.status='ACTIVE'))""", (now, digest, now))
-        if not result.rowcount:
+        actor = conn.execute("""
+            UPDATE sessions s SET revoked_at=%s FROM users u
+            WHERE u.id=s.user_id AND s.token_digest=%s AND s.revoked_at IS NULL
+                AND s.expires_at>%s AND u.status='ACTIVE'
+            RETURNING u.id, u.display_name AS "displayName"
+        """, (now, digest, now)).fetchone()
+        if actor:
+            write_event(conn, actor, "d.auth.logout", "user", actor["id"], {}, occurred_at=now)
+        elif not conn.execute("SELECT 1 FROM sessions WHERE token_digest=%s AND revoked_at IS NOT NULL",
+                              (digest,)).fetchone():
             raise invalid_session()
 
 
