@@ -27,6 +27,7 @@ const navigation = computed(() => {
       { label: '审批待办', to: '/m2/tasks', current: approvals },
       { label: '报修工单', to: '/m3', current: onPath('/m3') },
       { label: '空间管理', to: '/d/rooms', current: onPath('/d/rooms') },
+      { label: '用户管理', to: '/admin/users', current: onPath('/admin/users') },
     ].filter(available),
   ];
 });

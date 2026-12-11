@@ -13,6 +13,7 @@ const sandboxKey = 'campus.sandbox.session.v1';
 const student = { id: 'stu-cs-01', displayName: 'stu-cs-01', departmentId: 'CS', permissions: ['seat:reserve', 'repair:report'] };
 // Include permission combinations beyond the built-in role defaults to catch checks based on role names.
 const fixturePermissions = {
+  'stu-ee-01': ['user:manage'],
   'tech-01': ['repair:work', 'repair:report'],
   'tech-02': ['repair:work'],
   'teacher-cs': ['application:create', 'repair:report'],
@@ -141,6 +142,18 @@ async function main() {
     await page.waitForURL(origin + '/test/home');
     assert.equal((await read(sandboxKey)).user.id, 'sysadmin');
     await expectModules([settings]);
+
+    await panel();
+    await choose('stu-ee-01');
+    await page.waitForURL(origin + '/test/home');
+    await expectModules([['用户管理', '/admin/users']]);
+    await primaryNav.getByRole('link', { name: '用户管理', exact: true }).click();
+    await page.waitForURL(origin + '/test/admin/users');
+    await page.getByRole('button', { name: '新建用户', exact: true }).click();
+    const createUser = page.getByRole('dialog', { name: '新建用户', exact: true });
+    await createUser.getByRole('textbox', { name: '用户名', exact: true }).waitFor();
+    await page.keyboard.press('Escape');
+    await createUser.waitFor({ state: 'hidden' });
     assert.equal(await read(rootKey), null);
     assert.equal(requests.some(req => req.path === '/test/activate'), false);
     await page.locator('.account-link').click();
