@@ -12,7 +12,8 @@ from services.m3.database import Database, keys, orders, outbox
 from services.m3.main import create_app
 from services.m3.m1_client import M1Client, SyncFailure
 from services.m3.settings import Settings
-from services.m3.seed import seed
+from services.m3.tests.fixture_directory import FixtureDirectory
+from services.m3.tests.fixture_orders import seed
 from services.m3.service import WorkOrderService
 
 BASE = "/api/m3/v1"
@@ -58,8 +59,8 @@ def environment(tmp_path):
                               **payload, "appliedAt": "2026-10-27T00:00:00Z"})
 
     client = M1Client("http://fixture.invalid", "synthetic-service", transport=httpx.MockTransport(receive))
-    settings = Settings(mode="test", directory_mode="development", database_url=url, worker_enabled=False)
-    app = create_app(settings, db=db, clock=clock, m1_client=client)
+    settings = Settings(mode="test", database_url=url, worker_enabled=False)
+    app = create_app(settings, directory=FixtureDirectory(), db=db, clock=clock, m1_client=client)
     with TestClient(app) as api:
         yield api, app, clock, requests
     db.close()
@@ -89,7 +90,7 @@ def progressing(api, app):
     result = action(api, order, "start", "demo-technician")
     assert result.status_code == 200, result.text
     assert result.json()["status"] == "BLOCK_PENDING"
-    app.state.worker.run_once()
+    app.state.worker.run_once(kinds=("M1",))
     return get(api, order)
 
 
@@ -103,7 +104,7 @@ def test_full_lifecycle_waits_for_receipts_and_rates_once(environment):
     order = action(api, order, "accept").json()
     assert order["status"] == "RELEASE_PENDING"
     assert action(api, order, "rate", score=5).status_code == 409
-    app.state.worker.run_once()
+    app.state.worker.run_once(kinds=("M1",))
     order = get(api, order)
     assert order["status"] == "CLOSED"
     assert [r[1]["status"] for r in requests] == ["ACTIVE", "RELEASED"]
@@ -164,7 +165,7 @@ def test_version_conflict_and_cancellation_boundary(environment):
     assert action(api, order, "cancel", note="撤回").status_code == 409
     pending = action(api, assigned, "start", "demo-technician").json()
     assert action(api, pending, "cancel", note="撤回").status_code == 409
-    app.state.worker.run_once()
+    app.state.worker.run_once(kinds=("M1",))
     assert action(api, get(api, pending), "cancel", note="撤回").status_code == 409
     other = create(api, key="another").json()
     cancelled = action(api, other, "cancel", note="重复报修").json()
@@ -201,7 +202,7 @@ def test_migrations_replay_without_losing_data(environment):
     assert {"work_orders", "idempotency_keys", "outbox", "transaction_guard", "alembic_version"} <= set(tables)
     with app.state.db.engine.connect() as connection:
         version = connection.execute(text("SELECT version_num FROM " + ("m3." if schema else "") + "alembic_version")).scalar_one()
-    assert version == "0001"
+    assert version == "0002"
 
 
 def test_existing_schema_migration_never_requests_database_create(environment):
@@ -227,15 +228,14 @@ def test_existing_schema_migration_never_requests_database_create(environment):
             )).scalar_one(), "Test role must own the provisioned m3 schema"
 
 
-def test_explicit_development_seeds_are_idempotent_and_not_a_migration(environment):
+def test_test_fixtures_are_idempotent_and_never_seed_runtime(environment):
     _, app, clock, _ = environment
-    dev_service = WorkOrderService(app.state.db, app.state.directory,
-                                  replace(app.state.settings, mode="development"), clock)
-    assert sum(created for _, created in seed(dev_service)) == 2
-    assert sum(created for _, created in seed(dev_service)) == 0
-    assert len(dev_service.list(app.state.directory.authenticate("demo-admin"))) == 2
+    service = app.state.service
+    assert sum(created for _, created in seed(service)) == 2
+    assert sum(created for _, created in seed(service)) == 0
+    assert len(service.list(app.state.directory.authenticate("demo-admin"))) == 2
     with pytest.raises(ValueError):
-        seed(app.state.service)
+        seed(WorkOrderService(app.state.db, app.state.directory, replace(app.state.settings, mode="development"), clock))
 
 
 def test_default_runtime_is_closed_and_does_not_open_development_database(tmp_path):
@@ -244,16 +244,16 @@ def test_default_runtime_is_closed_and_does_not_open_development_database(tmp_pa
     app = create_app(Settings(mode="development", database_url=f"sqlite:///{db_path}", worker_enabled=True))
     with TestClient(app) as api:
         assert api.get("/healthz").json() == {"service": "m3-api", "status": "ok"}
-        assert api.get(BASE + "/context").json()["businessReady"] is False
+        assert api.get(BASE + "/context").json() == {"mode": "development"}
         assert api.get(BASE + "/me", headers=auth()).status_code == 503
         assert app.state.worker is None
     assert not db_path.exists()
     production = create_app(Settings())
     with TestClient(production) as api:
-        assert api.get(BASE + "/context").json()["demoIdentities"] == []
+        assert api.get(BASE + "/context").json() == {"mode": "production"}
         assert create(api).status_code == 503
     with pytest.raises(ValueError):
-        Settings(mode="production", directory_mode="development")
+        create_app(Settings(mode="production"), directory=FixtureDirectory())
     with pytest.raises(ValueError):
         Settings(mode="production", database_url=f"sqlite:///{db_path}")
 
@@ -267,3 +267,18 @@ def test_invalid_service_configuration_is_permanent_without_network(url, token):
         M1Client(url, token).apply("source", {"roomId": "room-101", "revision": 1,
             "status": "ACTIVE", "startsAt": "2026-10-27T00:00:00Z"}, "correlation")
     assert caught.value.retryable is False
+
+
+def test_M3_01_NETWORK_and_M3_10_AC3_search_by_display_number(environment):
+    api, _, _, _ = environment
+    payload = {**PAYLOAD, "category": "NETWORK", "title": "投影仪无信号"}
+    first = create(api, key="network", payload=payload)
+    assert first.status_code == 201, first.text
+    order = first.json()
+    assert order["category"] == "NETWORK"
+    assert create(api, key="network", payload=payload).json()["code"] == order["code"]
+    assert get(api, order)["code"] == order["code"]
+    create(api, key="another")
+    for query in (order["code"].lower(), "投影仪"):
+        found = api.get(BASE + "/work-orders", headers=auth(), params={"q": query})
+        assert [item["id"] for item in found.json()["items"]] == [order["id"]]

@@ -49,7 +49,50 @@ def clear_test_identity_tables():
             conn.execute("TRUNCATE d.sessions, d.user_roles, d.users, d.role_permissions, d.roles, d.departments, d.login_limits")
 
 
-def run():
+def verify_d_delivery(order, sessions, env, request):
+    """Wait for the running M3 worker, replay ACKed events and read D's public APIs."""
+    with psycopg.connect(env["M3_DATABASE_URL"], autocommit=True) as connection:
+        deadline = time.monotonic() + 20
+        while time.monotonic() < deadline:
+            rows = connection.execute(
+                "SELECT kind, payload, status FROM m3.outbox WHERE order_id = %s AND kind IN ('NOTIFICATION', 'AUDIT')",
+                (order["id"],),
+            ).fetchall()
+            if rows and all(status == "succeeded" for _, _, status in rows):
+                break
+            time.sleep(0.1)
+        else:
+            raise AssertionError("M3 notifications and audits did not reach D before the deadline")
+
+    for kind, endpoint in (("NOTIFICATION", "notifications"), ("AUDIT", "audit-events")):
+        message = next(payload for row_kind, payload, _ in rows if row_kind == kind and "eventId" in payload)
+        ack = request("d", "POST", f"/internal/v1/{endpoint}", token=env["D_M3_TOKEN"], json=message)
+        assert ack["status"] == "accepted" and ack["eventId"] == message["eventId"]
+
+    notifications = {
+        "dispatcher": ["M3_SUBMITTED"],
+        "stu-cs-01": ["M3_ASSIGNED", "M3_IN_PROGRESS", "M3_COMPLETED", "M3_CLOSED"],
+        "tech-01": ["M3_ASSIGNED", "M3_CLOSED"],
+        "tech-02": [],
+    }
+    for username, expected in notifications.items():
+        inbox = request("d", "GET", "/api/v1/notifications", username, params={"limit": 100})
+        messages = [item for item in inbox["items"] if item["sourceRef"] == order["id"]]
+        assert sorted(item["category"] for item in messages) == sorted(expected), username
+        assert all(item["sourceSystem"] == "M3" and item["link"] == f'/m3/orders/{order["id"]}'
+                   and order["code"] in item["body"] for item in messages)
+
+    audits = request("d", "GET", "/api/v1/audit-events", "sysadmin",
+                     params={"sourceSystem": "M3", "targetType": "work_order", "targetId": order["id"]})
+    expected_actors = {"create": "stu-cs-01", "assign": "dispatcher", "start": "tech-01",
+                       "complete": "tech-01", "accept": "stu-cs-01", "rate": "stu-cs-01"}
+    expected = {f"m3.work_order.{action}": sessions[name]["user"]["id"] for action, name in expected_actors.items()}
+    assert audits["total"] == len(audits["items"]) == len(expected)
+    assert {item["action"]: item["actor"]["id"] for item in audits["items"]} == expected
+    assert all(item["result"] == "SUCCESS" and item["target"]["code"] == order["code"] for item in audits["items"])
+
+
+def run(*, browser_check=None):
     for service in ("M1", "D", "M3"):
         if not os.getenv(f"TEST_{service}_DATABASE_URL", "").startswith("postgresql://"):
             raise RuntimeError(f"Explicit disposable TEST_{service}_DATABASE_URL is required")
@@ -63,7 +106,7 @@ def run():
     env = os.environ.copy()
     env.update({f"{service}_DATABASE_URL": os.environ[f"TEST_{service}_DATABASE_URL"]
                 for service in ("M1", "D", "M3")})
-    for key in ("D_M1_TOKEN", "M1_M2_TOKEN", "M1_M3_TOKEN", "M1_CHECKIN_SECRET"):
+    for key in ("D_M1_TOKEN", "D_M3_TOKEN", "M1_M2_TOKEN", "M1_M3_TOKEN", "M1_CHECKIN_SECRET"):
         env[key] = secrets.token_hex(32)
     env.update(APP_ENV="test", D_SESSION_TTL_MINUTES="120", D_BOOTSTRAP_ADMIN_PASSWORD=secrets.token_urlsafe(32),
                D_DEMO_PASSWORD=secrets.token_urlsafe(32), D_USE_DEV_IDENTITY="0", M1_USE_DEV_DEPENDENCIES="0",
@@ -204,6 +247,11 @@ def run():
         rated = action(order, "rate", "stu-cs-01", score=5, comment="全流程通过真实密码账号完成")
         assert rated["rating"]["score"] == 5
 
+        sessions["sysadmin"] = request("d", "POST", "/api/v1/auth/login",
+                                       json={"username": "sysadmin", "password": env["D_DEMO_PASSWORD"]})
+        verify_d_delivery(order, sessions, env, request)
+        if browser_check is not None:
+            browser_check(ports, env["D_DEMO_PASSWORD"])
         old_token = sessions["stu-cs-01"]["accessToken"]
         request("d", "POST", "/api/v1/auth/logout", "stu-cs-01", expected=204)
         request("d", "GET", "/api/v1/auth/me", token=old_token, expected=401)
@@ -221,7 +269,7 @@ def run():
                 headers={"X-Forwarded-For": "198.51.100.1"},
                 json={"username": "limited-unknown", "password": "incorrect"})
         print("PASS formal D-01 password login across D/M1/M3: role permissions, idempotent seed, hashed storage, "
-              "restart/refresh, cross-role denial, repair lifecycle, logout revocation and persistent throttling.")
+              "restart/refresh, cross-role denial, repair lifecycle, D-03 inbox and D-04 audit delivery with idempotent replay, logout revocation and persistent throttling.")
     finally:
         for process in processes.values():
             if process.poll() is None:

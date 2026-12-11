@@ -1,30 +1,10 @@
-# M3 前端交接状态
+# M3 报修前端交接
 
-更新时间：2026-10-27。当前独立副本 `工程伦理/develop/Project1`，分支 `m3-develop`，基线 `13dcd59f9a46c859f8593b530d7aa54c27faaf1f`。以下是本地工作区事实，未提交、推送、合并或部署；原 M3 独立目录保持不变。
+2026-12-11，M3B-2；需求 M3-01-R1、M3-01-R4、M3-10、M3-11。
 
-## 当前能力与入口
-
-- 保留 `/m3` 工单工作台、筛选与概览，`/m3/new` 报修，`/m3/work-orders/:id` 全流程详情。支持派单/重派、开工、完工、验收/返工、取消、评价、同步重试及真实后端回执等待；详见 [README](README.md)。
-- 已适配 develop 公共身份：M3 路由 `requiresAuth:true`，访客进入公共 `/login`；不再自动选择 context 开发令牌、不再提供模块身份下拉。后端 `/me` 确认维修角色。
-- [api.ts](api.ts) 复用公共 `shared/api/client.ts`，请求 `/api/m3/v1`。身份变更监听共享 `auth.epoch` 并立即取消旧请求，登录/退出/过期由共享层处理，模块不保存凭据。
-- 保留创建幂等键、动作版本、后端 `allowedActions`、3/5/15 秒轮询、隐藏页暂停和页面级取消。未修改 M1/M2/D-02 业务、全局布局或 npm 依赖。
-- 关联 M3-01/02/03、X-01/03/04 消费方界面及 E-01/07。模式提示分别说明开发身份、房间来源和 M1 同步方式，不将替身伪装为真实联调。
-
-## 本副本验证
-
-- 2026-10-27 本副本 `npm --prefix apps/web run typecheck` 通过；`npm --prefix apps/web run build` 通过，151 个模块转换。Node/npm 使用 `工程伦理/.tooling/bin`。
-- `node --check services/m3/tests/browser-flow.cjs` 和本模块 `git diff --check` 通过。浏览器脚本已改为公共登录/切换/退出，不拦截或伪造 M3 响应；主任务已执行真实三服务 Chrome 验收通过：统一登录/切换/退出、全流程、隔离、桌面/手机布局、M1/D 业务与 M2 路由；JavaScript 错误 0。
-- 根检查已重跑通过，依赖登记全扫描 **0 错误**；D-01/D-03/D-04 的未完成项保留为警告。共享 API 六组真实浏览器回归通过，具体传输测试边界见 [集成记录](../../../../../services/m3/docs/develop-integration.md)。
-- 原独立目录的类型/构建/开发替身浏览器通过记录只属于原实现，不直接作为本副本集成通过的证据。
-
-## 依赖与下一步
-
-- [WEB-M3-D01](DEPENDENCIES.json) 状态 integrating，使用 [D-01 消费契约提案](../../../../../contracts/d-dependencies.md)。真实 D-01 尚未完成，不登记虚构的真实验证版本；公共开发身份替身由公共身份组的清单维护。
-- M3 原有私有身份选择分支已移除；本模块无 M3-D-DEV 临时代码标记。后端身份/目录和 M1 网络适配的依赖与证据见 [M3 后端记录](../../../../../services/m3/STATUS.md)。
-- 公共请求层对 M3 错误和取消信号的支持、显式开发身份选项及代理由主任务维护；M3 前端不复制共享客户端。
-- D-03/D-04 通知和共享审计仍不属于本轮工单 UI 的实现声明。模块仅展示工单历史与后端超时待办。
-- 真实 M1/D-02 集成、正式身份、人工评审、远端迁移/部署与版本发布分开登记。本次仅准备可移交工作区，尚未推送或部署。
-
-## 最近交接
-
-- 2026-10-27：从原独立 M3 界面迁入指定 develop 副本，改接公共登录和客户端，保留全部工单 UI 与版本/权限/回执行为。
+- [工作台和详情路由](routes.ts) 接收通知的 `/m3/orders/:id` 链接，并支持原有 `/m3/work-orders/:id`。两个页面展示完整工单编号，工作台可按编号搜索。
+- [新建报修](pages/NewOrder.vue) 使用正式房间目录，支持「网络与多媒体」（`NETWORK`）。进入表单及显示提交入口均要求公共会话具备 `repair:report`，服务端独立鉴权。
+- [页面外壳](pages/M3Shell.vue) 通过公共认证和 M3 的 `/me` 取得当前业务身份。身份变化会取消进行中的请求、清空会话、重新挂载页面。详情按 `allowedActions` 显示操作和同步状态。
+- [身份依赖登记](DEPENDENCIES.json) 指向 [正式 D-01 契约 v1.0.0](../../../../../contracts/d-identity.openapi.json)。共享认证与 M3 的 HTTP 行为见[模块说明](README.md)。
+- 本机 Node 24 通过 `npm --prefix apps/web run typecheck` 和 `npm --prefix apps/web run build`。Chrome 对该生产构建和 HTTP 夹具执行了访客登录跳转、共享 Bearer 传递、编号搜索、新旧详情地址、NETWORK 表单提交与幂等键、仅有 seat:reserve 时拒绝创建等检查，页面错误为 0。
+- 真实身份、发件箱提供方和部署状态见 [M3 后端记录](../../../../../services/m3/STATUS.md)。前端完整链路须随目标部署验收，留存相应 Actions 或浏览器记录。

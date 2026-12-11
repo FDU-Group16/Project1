@@ -25,11 +25,11 @@ from services.m3.settings import Settings
 from services.m3.worker import Worker
 
 
-REPORTER = Actor("reporter", "报修人", "reporter")
-OTHER = Actor("other", "其他用户", "reporter")
-ADMIN = Actor("admin", "管理员", "admin")
-TECH = Actor("technician", "维修员一", "technician")
-TECH2 = Actor("technician2", "维修员二", "technician")
+REPORTER = Actor("reporter", "报修人", "reporter", frozenset({"repair:report"}))
+OTHER = Actor("other", "其他用户", "reporter", frozenset({"repair:report"}))
+ADMIN = Actor("admin", "管理员", "admin", frozenset({"repair:dispatch", "repair:report"}))
+TECH = Actor("technician", "维修员一", "technician", frozenset({"repair:work", "repair:report"}))
+TECH2 = Actor("technician2", "维修员二", "technician", frozenset({"repair:work", "repair:report"}))
 
 
 class Clock:
@@ -49,7 +49,7 @@ class Directory:
         return [{"id": "independent-room", "name": "测试自习室"}]
 
     def technicians(self, actor):
-        return [TECH, TECH2, Actor(REPORTER.id, REPORTER.name, "technician")]
+        return [TECH, TECH2, Actor(REPORTER.id, REPORTER.name, "technician", frozenset({"repair:work", "repair:report"}))]
 
 
 @pytest.fixture
@@ -66,7 +66,7 @@ def system(tmp_path):
         for table in (outbox, keys, orders):
             conn.execute(delete(table))
     clock = Clock()
-    settings = Settings(mode="test", directory_mode="development", database_url=url,
+    settings = Settings(mode="test", database_url=url,
                         worker_enabled=False, m1_timeout_seconds=0.1)
     service = WorkOrderService(database, Directory(), settings, clock)
     yield service, clock
@@ -179,14 +179,14 @@ def test_reassignment_revokes_previous_worker_without_extending_sla(system):
 
 def test_previous_repairer_cannot_accept_after_reassignment_and_role_change(system):
     service, _ = system
-    reporter_technician = Actor(REPORTER.id, REPORTER.name, "technician")
+    reporter_technician = Actor(REPORTER.id, REPORTER.name, "technician", frozenset({"repair:work", "repair:report"}))
     order = ready_to_start(service, technician=reporter_technician)
     act(service, order, "start", reporter_technician)
     with peer_server() as peer:
-        assert worker_for(service, peer).run_once()
+        assert worker_for(service, peer).run_once(kinds=("M1",))
     act(service, order, "assign", ADMIN, assigneeId=TECH2.id)
     act(service, order, "complete", TECH2, note="已更换灯具")
-    for actor in (REPORTER, Actor(REPORTER.id, REPORTER.name, "admin")):
+    for actor in (REPORTER, Actor(REPORTER.id, REPORTER.name, "admin", frozenset({"repair:dispatch", "repair:report"}))):
         latest = service.get(order["id"], actor)
         assert "accept" not in latest["allowedActions"]
         assert "reject" not in latest["allowedActions"]
@@ -246,14 +246,14 @@ def test_same_room_sources_are_independent_and_acceptance_waits_for_receipt(syst
         act(service, order, "start", TECH)
     with peer_server() as peer:
         worker = worker_for(service, peer)
-        assert worker.run_once() and worker.run_once()
+        assert worker.run_once(kinds=("M1",)) and worker.run_once(kinds=("M1",))
         assert set(peer.states) == {first["id"], second["id"]}
         act(service, first, "complete", TECH, note="修复完成")
         assert peer.states[first["id"]]["status"] == "ACTIVE"
         accepted = act(service, first, "accept", REPORTER)
         assert accepted["status"] == "RELEASE_PENDING"
         assert peer.states[first["id"]]["status"] == "ACTIVE"
-        assert worker.run_once()
+        assert worker.run_once(kinds=("M1",))
         assert service.get(first["id"], ADMIN)["status"] == "CLOSED"
         assert peer.states[first["id"]]["status"] == "RELEASED"
         assert peer.states[first["id"]]["revision"] == 2
@@ -286,8 +286,8 @@ def test_invalid_http_receipt_cannot_advance_work_order(system, corruption):
     with peer_server() as peer:
         peer.responses = [corruption]
         worker = worker_for(service, peer)
-        assert worker.run_once()
-        assert not worker.run_once()
+        assert worker.run_once(kinds=("M1",))
+        assert not worker.run_once(kinds=("M1",))
         assert len(peer.requests) == 1
     latest = service.get(order["id"], ADMIN)
     assert latest["status"] == "BLOCK_PENDING"
@@ -304,8 +304,8 @@ def test_retry_budget_backoff_and_explicit_retry_preserve_entire_http_request(sy
         peer.responses = [503] * 5
         worker = worker_for(service, peer)
         for index, delay in enumerate((1, 5, 30, 120, 0)):
-            assert worker.run_once()
-            assert not worker.run_once()
+            assert worker.run_once(kinds=("M1",))
+            assert not worker.run_once(kinds=("M1",))
             latest = service.get(order["id"], ADMIN)
             assert latest["sync"]["attempts"] == index + 1
             clock.advance(seconds=delay)
@@ -314,7 +314,7 @@ def test_retry_budget_backoff_and_explicit_retry_preserve_entire_http_request(sy
         assert failed["sync"]["status"] == "failed"
         assert "retry-sync" in failed["allowedActions"]
         act(service, order, "retry-sync", ADMIN)
-        assert worker.run_once()
+        assert worker.run_once(kinds=("M1",))
         assert len(peer.requests) == 6
         assert all(request == peer.requests[0] for request in peer.requests)
         assert service.get(order["id"], ADMIN)["status"] == "IN_PROGRESS"
@@ -327,14 +327,14 @@ def test_concurrent_workers_claim_once_and_stale_lease_cannot_settle(system):
     with peer_server() as peer:
         workers = [worker_for(service, peer) for _ in range(8)]
         with ThreadPoolExecutor(max_workers=8) as pool:
-            claims = list(pool.map(lambda worker: worker.claim(), workers))
+            claims = list(pool.map(lambda worker: worker.claim(kinds=("M1",)), workers))
         claimed = [job for job in claims if job]
         assert len(claimed) == 1
         old = claimed[0]
         assert old["attempts"] == 1
         # Simulate termination after durable claim, before HTTP or settlement.
         clock.value = datetime.fromtimestamp(old["lease_until"], timezone.utc)
-        recovered = workers[1].claim()
+        recovered = workers[1].claim(kinds=("M1",))
         assert recovered["attempts"] == 2
         assert recovered["lease_token"] != old["lease_token"]
         assert workers[0].settle(old) is False
@@ -352,10 +352,10 @@ def test_repeated_worker_crashes_exhaust_budget_without_unbounded_retry(system):
     with peer_server() as peer:
         for attempt in range(1, 6):
             fresh_worker = worker_for(service, peer)
-            claim = fresh_worker.claim()
+            claim = fresh_worker.claim(kinds=("M1",))
             assert claim["attempts"] == attempt
             clock.value = datetime.fromtimestamp(claim["lease_until"], timezone.utc)
-        assert worker_for(service, peer).claim() is None
+        assert worker_for(service, peer).claim(kinds=("M1",)) is None
         assert peer.requests == []
     latest = service.get(order["id"], ADMIN)
     assert latest["sync"]["status"] == "failed"
@@ -369,7 +369,7 @@ def test_network_timeout_remains_pending_and_stops_before_five_retries(system):
     act(service, order, "start", TECH)
     with peer_server() as peer:
         peer.delay = 0.3
-        assert worker_for(service, peer).run_once()
+        assert worker_for(service, peer).run_once(kinds=("M1",))
     latest = service.get(order["id"], ADMIN)
     assert latest["status"] == "BLOCK_PENDING"
     assert latest["sync"]["status"] == "pending"
@@ -382,7 +382,7 @@ def test_rework_creates_new_sla_stage_and_waiting_for_acceptance_stops_clock(sys
     order = ready_to_start(service)
     act(service, order, "start", TECH)
     with peer_server() as peer:
-        assert worker_for(service, peer).run_once()
+        assert worker_for(service, peer).run_once(kinds=("M1",))
     clock.advance(hours=48)
     assert service.scan_sla() == 1
     finished = act(service, order, "complete", TECH, note="初次完成")
@@ -415,23 +415,47 @@ def test_migration_replay_and_restart_preserve_private_schema_and_work(system):
         with restarted.transaction() as conn:
             assert conn.execute(select(outbox.c.id)).all()
             schema = "m3" if conn.dialect.name == "postgresql" else None
-            assert conn.execute(text(f"SELECT version_num FROM {'m3.' if schema else ''}alembic_version")).scalar_one() == "0001"
+            assert conn.execute(text(f"SELECT version_num FROM {'m3.' if schema else ''}alembic_version")).scalar_one() == "0002"
             table_names = inspect(conn).get_table_names(schema=schema)
             assert {"work_orders", "outbox", "idempotency_keys", "transaction_guard"} <= set(table_names)
             if schema:
                 assert not {"work_orders", "outbox", "idempotency_keys", "transaction_guard"} & set(inspect(conn).get_table_names(schema="public"))
         with peer_server() as peer:
-            assert worker_for(rebuilt, peer).run_once()
+            assert worker_for(rebuilt, peer).run_once(kinds=("M1",))
         assert rebuilt.get(order["id"], ADMIN)["status"] == "IN_PROGRESS"
     finally:
         restarted.close()
 
 
-@pytest.mark.parametrize("overrides", [
-    {"directory_mode": "development"},
-    {"m1_mode": "development-http"},
-    {"database_url": "sqlite:///demo.db"},
+@pytest.mark.parametrize(("name", "value"), [
+    ("M3_DIRECTORY_MODE", "development"),
+    ("M3_M1_MODE", "development-http"),
+    ("M3_DATABASE_URL", "sqlite:///demo.db"),
 ])
-def test_production_configuration_rejects_development_dependencies(overrides):
+def test_production_configuration_rejects_development_dependencies(monkeypatch, name, value):
+    monkeypatch.setenv("M3_MODE", "production")
+    monkeypatch.setenv(name, value)
     with pytest.raises(ValueError):
-        Settings(mode="production", **overrides)
+        Settings.from_env()
+
+
+def test_M3_01_R4_number_is_unique_across_connections_and_replays(system):
+    service, clock = system
+    clock.value = datetime(2026, 12, 10, 15, 59, 59, tzinfo=timezone.utc)
+    assert create(service, key="previous-day")["code"] == "WO-20261210-0001"
+    clock.advance(seconds=1)
+
+    def submit(key):
+        db = Database(service.settings.database_url)
+        try:
+            independent = WorkOrderService(db, service.directory, service.settings, clock)
+            return create(independent, key=key)
+        finally:
+            db.close()
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        rows = list(pool.map(submit, ["a", "a", "b", "c", "d", "e"]))
+    assert rows[0]["id"] == rows[1]["id"]
+    assert {row["code"] for row in rows} == {f"WO-20261211-{i:04d}" for i in range(1, 6)}
+    for order in rows:
+        assert service.get(order["id"], REPORTER)["code"] == order["code"]

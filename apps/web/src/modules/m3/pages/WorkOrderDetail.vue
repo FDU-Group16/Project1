@@ -5,7 +5,7 @@ import AppIcon from '../../../shared/components/AppIcon.vue';
 import { ApiError } from '../../../shared/api/client';
 import StatusBadge from '../components/StatusBadge.vue';
 import { errorMessage, type ActionInput, type Identity, type OrderAction, type WorkOrder } from '../api';
-import { actionLabels, categoryLabels, formatTime, historyLabel, shortId } from '../presentation';
+import { actionLabels, categoryLabels, formatTime, historyLabel } from '../presentation';
 import { useM3Session } from '../session';
 
 const { api, identity } = useM3Session();
@@ -165,7 +165,7 @@ onBeforeUnmount(() => { active = false; loadSequence += 1; clearTimeout(timer); 
     <div v-if="!loading && !order" class="m3-empty ui-panel"><AppIcon name="shield" :size="30" /><h1 id="order-title">暂时无法查看工单</h1><p>请确认当前身份，或返回工作台查看有权访问的记录。</p><RouterLink to="/m3" class="ui-button">返回工作台</RouterLink></div>
     <div v-if="success || actionError" ref="feedbackElement" tabindex="-1" class="feedback" :class="{ 'is-error': actionError }" :role="actionError ? 'alert' : 'status'"><AppIcon :name="actionError ? 'info' : 'check'" :size="18" /><span>{{ actionError || success }}</span></div>
     <template v-if="order">
-      <header class="detail-heading"><div><p class="m3-eyebrow">WORK ORDER · #{{ shortId(order.id) }}</p><h1 id="order-title">{{ order.title }}</h1><p><AppIcon name="location" :size="15" />{{ order.roomName }}<span>·</span>{{ categoryLabels[order.category] }}</p></div><StatusBadge :status="order.status" /></header>
+      <header class="detail-heading"><div><p class="m3-eyebrow">工单编号 {{ order.code }}</p><h1 id="order-title">{{ order.title }}</h1><p><AppIcon name="location" :size="15" />{{ order.roomName }}<span>·</span>{{ categoryLabels[order.category] }}</p></div><StatusBadge :status="order.status" /></header>
       <div v-if="order.status !== 'CANCELLED'" class="progress-track" aria-label="工单处理阶段"><div v-for="(name, index) in phases" :key="name" class="progress-step" :class="{ passed: index < phase, current: index === phase }" :aria-current="index === phase ? 'step' : undefined"><span class="step-circle"><AppIcon v-if="index < phase" name="check" :size="13" /><template v-else>{{ index + 1 }}</template></span><span>{{ name }}</span></div></div>
       <div v-if="pendingSync" class="sync-banner" :class="{ 'sync-failed': order.sync?.status === 'failed' }" role="status"><AppIcon name="clock" :size="22" /><div><strong>{{ order.status === 'BLOCK_PENDING' ? '等待房间下架确认' : '等待本工单限制解除' }}</strong><p v-if="order.sync?.status === 'failed'">同步未能完成，已尝试 {{ order.sync.attempts }} 次。{{ order.sync.retryable ? '管理员可重试同步。' : '请由管理员检查依赖服务或同步配置。' }}</p><p v-else>服务正在同步，请稍等。页面会自动刷新，在收到确认前不会提前完成状态切换。</p><p v-if="order.sync?.error" class="sync-error-detail">{{ order.sync.error }}</p></div></div>
       <div v-if="order.escalated && !['CLOSED','CANCELLED'].includes(order.status)" class="escalation-banner"><AppIcon name="clock" :size="16" /><span>此工单已超时升级，已进入管理员待办，请优先跟进。</span></div>

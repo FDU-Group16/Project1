@@ -2,19 +2,13 @@ import { request, ApiError } from '../../shared/api/client';
 
 export type Role = 'reporter' | 'admin' | 'technician';
 export interface Identity { id: string; name: string; role: Role }
-export interface M3Context {
-  mode: string;
-  directoryMode: string;
-  m1Mode: string;
-  businessReady: boolean;
-}
 export interface Room { id: string; name: string }
-export type Category = 'facilities' | 'electrical' | 'environment' | 'other';
+export type Category = 'facilities' | 'electrical' | 'environment' | 'other' | 'NETWORK';
 export type OrderStatus = 'SUBMITTED' | 'ASSIGNED' | 'BLOCK_PENDING' | 'IN_PROGRESS' | 'PENDING_ACCEPTANCE' | 'RELEASE_PENDING' | 'CLOSED' | 'CANCELLED';
 export type OrderAction = 'assign' | 'start' | 'complete' | 'accept' | 'reject' | 'cancel' | 'rate' | 'retry-sync';
 export interface HistoryItem { id: string; action: string; actorId: string; actorName: string; note: string; createdAt: string }
 export interface WorkOrder {
-  id: string; roomId: string; roomName: string; category: Category; title: string; description: string;
+  id: string; code: string; roomId: string; roomName: string; category: Category; title: string; description: string;
   reporterId: string; reporterName: string; assigneeId: string | null; assigneeName: string | null;
   status: OrderStatus; version: number; createdAt: string; updatedAt: string; dueAt: string | null; escalated: boolean;
   rating: { score: number; comment: string; createdAt: string } | null;
@@ -25,13 +19,6 @@ export interface NewOrder { roomId: string; category: Category; title: string; d
 export interface ActionInput { version: number; assigneeId?: string; note?: string; score?: number; comment?: string }
 
 const base = '/v1';
-export async function fetchContext(signal?: AbortSignal): Promise<M3Context> {
-  const response = await request<M3Context>('m3', `${base}/context`, { signal });
-  // Retain dependency modes only; legacy standalone demo identity payloads are not a session.
-  return { mode: response.mode, directoryMode: response.directoryMode, m1Mode: response.m1Mode, businessReady: response.businessReady };
-}
-
-// CONTRACT-ASSUMPTION WEB-M3-D01: shared auth supplies the bearer and owns expiry/logout.
 export function createM3Api(sessionSignal?: AbortSignal) {
   async function call<T>(path: string, init: RequestInit = {}): Promise<T> {
     const signal = sessionSignal && init.signal ? AbortSignal.any([sessionSignal, init.signal]) : sessionSignal ?? init.signal;

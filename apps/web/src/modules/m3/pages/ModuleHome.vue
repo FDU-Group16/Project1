@@ -1,10 +1,11 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
 import { RouterLink, useRoute, useRouter } from 'vue-router';
+import { hasPermission } from '../../../shared/auth';
 import AppIcon from '../../../shared/components/AppIcon.vue';
 import StatusBadge from '../components/StatusBadge.vue';
 import { errorMessage, type OrderStatus, type WorkOrder } from '../api';
-import { categoryLabels, formatTime, shortId, statusLabels } from '../presentation';
+import { categoryLabels, formatTime, statusLabels } from '../presentation';
 import { useM3Session } from '../session';
 
 const { identity, api } = useM3Session();
@@ -38,7 +39,7 @@ const visible = computed(() => orders.value.filter(order => {
   if (status.value && order.status !== status.value) return false;
   if (room.value && order.roomId !== room.value) return false;
   const query = search.value.trim().toLowerCase();
-  return !query || `${order.title} ${order.id} ${order.roomName}`.toLowerCase().includes(query);
+  return !query || `${order.title} ${order.code} ${order.id} ${order.roomName}`.toLowerCase().includes(query);
 }));
 async function load(silent = false) {
   controller?.abort();
@@ -63,7 +64,7 @@ onBeforeUnmount(() => { sequence += 1; controller?.abort(); clearInterval(timer)
 
 <template>
   <section aria-labelledby="m3-title">
-    <header class="page-heading"><div><p class="m3-eyebrow">REPAIR & CARE</p><h1 id="m3-title">让每个问题，都有回应。</h1><p class="page-description">从故障上报到验收完成，在这里跟进每一步。</p></div><RouterLink to="/m3/new" class="ui-button ui-button--primary"><span class="plus" aria-hidden="true">+</span>发起报修</RouterLink></header>
+    <header class="page-heading"><div><p class="m3-eyebrow">REPAIR & CARE</p><h1 id="m3-title">让每个问题，都有回应。</h1><p class="page-description">从故障上报到验收完成，在这里跟进每一步。</p></div><RouterLink v-if="hasPermission('repair:report')" to="/m3/new" class="ui-button ui-button--primary"><span class="plus" aria-hidden="true">+</span>发起报修</RouterLink></header>
     <div class="summary-grid" aria-label="当前可见工单概览">
       <button class="summary-card" @click="clearFilters"><span><AppIcon name="grid" :size="17" />可见工单</span><strong>{{ loading && !orders.length ? '—' : orders.length }}</strong><small>当前身份有权访问</small></button>
       <button class="summary-card" @click="status = ''; setView('active')"><span><AppIcon name="wrench" :size="17" />处理中</span><strong>{{ loading && !orders.length ? '—' : pending }}</strong><small>从待派单到等待恢复</small></button>
@@ -77,11 +78,11 @@ onBeforeUnmount(() => { sequence += 1; controller?.abort(); clearInterval(timer)
       <p v-if="view === 'active'" class="active-filter">正在查看处理中的工单 <button @click="setView('all')">显示全部</button></p>
       <div class="filters"><label class="search-filter"><span class="ui-sr-only">搜索标题、工单号或房间</span><AppIcon name="search" :size="17" /><input v-model="search" type="search" placeholder="搜索标题、工单号或房间"></label><label><span class="ui-sr-only">工单状态</span><select v-model="status"><option value="">全部状态</option><option v-for="(label, key) in statusLabels" :key="key" :value="key">{{ label }}</option></select></label><label><span class="ui-sr-only">报修房间</span><select v-model="room"><option value="">全部房间</option><option v-for="[id, name] in rooms" :key="id" :value="id">{{ name }}</option></select></label></div>
       <div v-if="loading && !orders.length" class="m3-empty" role="status"><AppIcon name="clock" :size="29" /><h2>正在加载工单</h2><p>稍等片刻，正在读取最新进度。</p></div>
-      <div v-else-if="!visible.length" class="m3-empty"><AppIcon name="leaf" :size="32" /><h2>{{ orders.length ? '没有符合条件的工单' : '这里还没有工单' }}</h2><p>{{ orders.length ? '调整筛选条件，看看其他记录。' : '发现空间或设施问题，可以从一次报修开始。' }}</p><button v-if="orders.length" class="ui-button" @click="clearFilters">清除筛选</button><RouterLink v-else to="/m3/new" class="ui-button">发起第一条报修</RouterLink></div>
+      <div v-else-if="!visible.length" class="m3-empty"><AppIcon name="leaf" :size="32" /><h2>{{ orders.length ? '没有符合条件的工单' : '这里还没有工单' }}</h2><p>{{ orders.length ? '调整筛选条件，看看其他记录。' : '发现空间或设施问题，可以从一次报修开始。' }}</p><button v-if="orders.length" class="ui-button" @click="clearFilters">清除筛选</button><RouterLink v-else-if="hasPermission('repair:report')" to="/m3/new" class="ui-button">发起第一条报修</RouterLink></div>
       <div v-else class="order-list">
-        <RouterLink v-for="order in visible" :key="order.id" :to="`/m3/work-orders/${encodeURIComponent(order.id)}`" class="order-row">
+        <RouterLink v-for="order in visible" :key="order.id" :to="`/m3/orders/${encodeURIComponent(order.id)}`" class="order-row">
           <div class="order-icon"><AppIcon :name="order.category === 'electrical' ? 'plug' : order.category === 'environment' ? 'leaf' : 'wrench'" :size="21" /></div>
-          <div class="order-main"><div class="order-title"><h3>{{ order.title }}</h3><span v-if="order.escalated && !['CLOSED','CANCELLED'].includes(order.status)" class="escalated-label">已升级</span></div><p><span>{{ order.roomName }}</span><span class="meta-divider">·</span><span>{{ categoryLabels[order.category] }}</span><span class="meta-divider">·</span><span>#{{ shortId(order.id) }}</span></p><p class="mobile-owner">{{ order.assigneeName ? `维修：${order.assigneeName}` : '等待安排维修人员' }}</p></div>
+          <div class="order-main"><div class="order-title"><h3>{{ order.title }}</h3><span v-if="order.escalated && !['CLOSED','CANCELLED'].includes(order.status)" class="escalated-label">已升级</span></div><p><span>{{ order.roomName }}</span><span class="meta-divider">·</span><span>{{ categoryLabels[order.category] }}</span><span class="meta-divider">·</span><span>{{ order.code }}</span></p><p class="mobile-owner">{{ order.assigneeName ? `维修：${order.assigneeName}` : '等待安排维修人员' }}</p></div>
           <div class="order-person"><span>{{ order.assigneeName || '待分配' }}</span><small>{{ formatTime(order.createdAt) }}</small></div>
           <div class="order-status"><StatusBadge :status="order.status" /><small v-if="order.sync?.status === 'failed'" class="sync-error">同步待处理</small><small v-else-if="order.dueAt">时限 {{ formatTime(order.dueAt) }}</small></div><AppIcon name="chevron-right" :size="16" class="row-arrow" />
         </RouterLink>

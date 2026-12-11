@@ -37,20 +37,20 @@ try:
     config = json.load(sys.stdin)
     database = Database(config['database_url'])
     instant = datetime.fromtimestamp(config['now'], timezone.utc)
-    settings = Settings(mode='test', directory_mode='development',
+    settings = Settings(mode='test',
         database_url=config['database_url'], worker_enabled=False,
         m1_timeout_seconds=1)
     service = WorkOrderService(database, Directory(), settings, lambda: instant)
     worker = Worker(service, M1Client(config['peer_url'], 'independent-service-token', timeout=1))
     if config['mode'] == 'crash-after-claim':
-        claimed = worker.claim()
+        claimed = worker.claim(kinds=("M1",))
         if claimed is None:
             raise RuntimeError('No pending delivery')
         print(json.dumps({'pid': os.getpid(), 'claimed': True}), flush=True)
         # Deliberate abnormal termination: no settlement, close(), or finally.
         # The real claim transaction has committed before the process exits.
         os._exit(73)
-    processed = worker.run_once()
+    processed = worker.run_once(kinds=("M1",))
     database.close()
     print(json.dumps({'pid': os.getpid(), 'processed': processed}), flush=True)
 except Exception as error:
@@ -78,7 +78,7 @@ def child(service, peer, now, mode):
 
 def job_for(service, order_id):
     with service.db.transaction() as connection:
-        return dict(connection.execute(select(outbox).where(outbox.c.order_id == order_id)).mappings().one())
+        return dict(connection.execute(select(outbox).where(outbox.c.order_id == order_id, outbox.c.kind == "M1")).mappings().one())
 
 
 def test_abnormal_process_exit_after_durable_claim_recovers_in_new_process(system):
@@ -140,25 +140,25 @@ def test_real_http_status_controls_retry_without_premature_state_transition(syst
     with peer_server() as peer:
         peer.responses = [upstream_status]
         worker = worker_for(service, peer)
-        assert worker.run_once()
+        assert worker.run_once(kinds=("M1",))
         current = service.get(order["id"], ADMIN)
         assert current["status"] == "BLOCK_PENDING"
         assert current["sync"]["retryable"] is retryable
         assert current["sync"]["status"] == ("pending" if retryable else "failed")
         assert current["sync"]["attempts"] == 1
         assert str(upstream_status) in current["sync"]["error"]
-        assert not worker.run_once()
+        assert not worker.run_once(kinds=("M1",))
         assert len(peer.requests) == 1
         clock.advance(seconds=1)
         if retryable:
-            assert worker.run_once()
+            assert worker.run_once(kinds=("M1",))
             assert len(peer.requests) == 2
             assert peer.requests[1] == peer.requests[0]
             current = service.get(order["id"], ADMIN)
             assert current["status"] == "IN_PROGRESS"
             assert current["sync"]["attempts"] == 2
         else:
-            assert not worker.run_once()
+            assert not worker.run_once(kinds=("M1",))
             assert len(peer.requests) == 1
             current = service.get(order["id"], ADMIN)
             assert "retry-sync" not in current["allowedActions"]

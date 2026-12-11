@@ -4,8 +4,10 @@ from datetime import datetime, timedelta, timezone
 import hashlib
 import json
 from uuid import uuid4
+from zoneinfo import ZoneInfo
 from sqlalchemy import insert, select, update
 from .database import orders, keys, outbox
+from .events import audit, notify
 
 STATES = {"SUBMITTED", "ASSIGNED", "BLOCK_PENDING", "IN_PROGRESS",
           "PENDING_ACCEPTANCE", "RELEASE_PENDING", "CLOSED", "CANCELLED"}
@@ -103,8 +105,20 @@ class WorkOrderService:
             items = [x for x in items if x["escalated"] and x["dueAt"]]
         if q:
             search = q.casefold()
-            items = [x for x in items if search in " ".join([x["id"], x["title"], x["description"], x["roomName"]]).casefold()]
+            items = [x for x in items if search in " ".join([x["id"], x["code"], x["title"], x["description"], x["roomName"]]).casefold()]
         return [self.public(x, actor) for x in sorted(items, key=lambda x: (x["createdAt"], x["id"]), reverse=True)]
+
+    @staticmethod
+    def next_code(connection, now):
+        # The caller holds the database-wide transaction guard until insertion commits.
+        prefix = now.astimezone(ZoneInfo("Asia/Shanghai")).strftime("WO-%Y%m%d-")
+        last = connection.execute(select(orders.c.code).where(
+            orders.c.code.like(prefix + "%")
+        ).order_by(orders.c.code.desc()).limit(1)).scalar_one_or_none()
+        number = int(last[-4:]) + 1 if last else 1
+        if number > 9999:
+            raise DomainError("ORDER_CODE_EXHAUSTED", "当日工单编号已用尽", 503)
+        return f"{prefix}{number:04d}"
 
     def create(self, actor, payload, key):
         if not actor.can("report"):
@@ -120,17 +134,19 @@ class WorkOrderService:
                 if previous["request_hash"] != digest:
                     raise DomainError("IDEMPOTENCY_CONFLICT", "幂等键已用于不同的报修内容")
                 return self.public(self.load(connection, previous["order_id"], actor), actor), False
-            order = {"id": str(uuid4()), "roomId": room["id"], "roomName": room["name"],
+            order = {"id": str(uuid4()), "code": self.next_code(connection, now), "roomId": room["id"], "roomName": room["name"],
                 **payload, "reporterId": actor.id, "reporterName": actor.name,
                 "assigneeId": None, "assigneeName": None, "status": "SUBMITTED", "version": 1,
                 "createdAt": iso(now), "updatedAt": iso(now),
                 "dueAt": iso(now + timedelta(hours=self.settings.assignment_sla_hours)),
                 "escalated": False, "rating": None, "sync": None, "history": [],
                 "_participants": [], "_stage": 0, "_jobId": None, "_blockStartsAt": None,
-                "_dependencyModes": {"directory": self.settings.directory_mode, "m1": self.settings.m1_mode}}
+                "_dependencyModes": {"directory": getattr(self.directory, "source", "test"), "m1": "http"}}
             self.history(order, "submitted", actor, now=now)
-            connection.execute(insert(orders).values(id=order["id"], data=order))
+            connection.execute(insert(orders).values(id=order["id"], code=order["code"], data=order))
             connection.execute(insert(keys).values(actor_id=actor.id, key=key, request_hash=digest, order_id=order["id"]))
+            notify(connection, order, "M3_SUBMITTED", now, dispatchers=True)
+            audit(connection, order, "m3.work_order.create", actor, now)
             return self.public(order, actor), True
 
     def enqueue(self, connection, order, status, now):
@@ -169,13 +185,18 @@ class WorkOrderService:
                                   "当前状态不允许此操作" if entitled else "无权执行此操作",
                                   409 if entitled else 403)
             note = payload.get("note", "")
+            audit_action = "m3.work_order." + action
             if action == "assign":
                 if technician is None or not technician.can("work"):
                     raise DomainError("INVALID_ASSIGNEE", "请选择有效维修人员", 422)
                 if order["status"] == "SUBMITTED":
                     order["status"], order["_stage"], order["escalated"] = "ASSIGNED", 1, False
                     order["dueAt"] = iso(now + timedelta(hours=self.settings.repair_sla_hours))
+                previous_assignee = order["assigneeId"]
                 order["assigneeId"], order["assigneeName"] = technician.id, technician.name
+                if previous_assignee:
+                    audit_action = "m3.work_order.reassign"
+                notify(connection, order, "M3_ASSIGNED", now, technician.id, order["reporterId"], previous_assignee)
                 note = f"派给 {technician.name}" + (f"；{note}" if note else "")
             elif action == "start":
                 order["status"], order["_blockStartsAt"] = "BLOCK_PENDING", iso(now)
@@ -186,25 +207,32 @@ class WorkOrderService:
                 order["status"], order["dueAt"], order["escalated"] = "PENDING_ACCEPTANCE", None, False
                 if actor.id not in order["_participants"]:
                     order["_participants"].append(actor.id)
+                notify(connection, order, "M3_COMPLETED", now, order["reporterId"])
             elif action == "accept":
                 if actor.id != order["reporterId"] and not note:
                     raise DomainError("REASON_REQUIRED", "管理员代验必须填写理由", 422)
+                if actor.id != order["reporterId"]:
+                    audit_action = "m3.work_order.accept_on_behalf"
                 order["status"] = "RELEASE_PENDING"
                 self.enqueue(connection, order, "RELEASED", now)
             elif action == "reject":
                 order["status"], order["escalated"] = "IN_PROGRESS", False
                 order["_stage"] += 1
                 order["dueAt"] = iso(now + timedelta(hours=self.settings.repair_sla_hours))
+                notify(connection, order, "M3_REWORK", now, order["assigneeId"])
             elif action == "cancel":
                 order["status"], order["dueAt"], order["escalated"] = "CANCELLED", None, False
+                notify(connection, order, "M3_CLOSED", now, order["assigneeId"])
             elif action == "rate":
                 order["rating"] = {"score": payload["score"], "comment": payload.get("comment", ""), "createdAt": iso(now)}
             elif action == "retry-sync":
+                audit_action = "m3.sync.retry"
                 connection.execute(update(outbox).where(outbox.c.id == order["_jobId"]).values(
                     status="pending", attempts=0, next_attempt=now.timestamp(), lease_until=None,
                     lease_token=None, error=None, retryable=1))
                 order["sync"] = {"status": "pending", "attempts": 0, "error": None, "retryable": True}
             self.history(order, action, actor, note, now)
+            audit(connection, order, audit_action, actor, now)
             self.save(connection, order, now)
             return self.public(order, actor)
 
@@ -228,7 +256,9 @@ class WorkOrderService:
                     order["status"] in {"SUBMITTED", "ASSIGNED", "BLOCK_PENDING", "IN_PROGRESS"} and
                     now >= stamp(order["dueAt"])):
                     order["escalated"] = True
-                    self.history(order, "sla-escalated", note=f"阶段 {order['_stage']} 超时，已列入管理员待办；D 通知未接入", now=now)
+                    self.history(order, "sla-escalated", note=f"阶段 {order['_stage']} 超时，已列入管理员待办", now=now)
+                    notify(connection, order, "M3_ESCALATED", now, order["assigneeId"], dispatchers=True)
+                    audit(connection, order, "m3.work_order.escalate", None, now)
                     self.save(connection, order, now)
                     count += 1
         return count

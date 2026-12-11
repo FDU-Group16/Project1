@@ -10,7 +10,9 @@ from alembic import command
 
 metadata = MetaData(schema="m3")
 orders = Table("work_orders", metadata,
-               Column("id", String(64), primary_key=True), Column("data", JSON, nullable=False))
+               Column("id", String(64), primary_key=True),
+               Column("code", String(16), unique=True, nullable=False),
+               Column("data", JSON, nullable=False))
 keys = Table("idempotency_keys", metadata,
              Column("actor_id", String(128), primary_key=True),
              Column("key", String(128), primary_key=True),
@@ -19,6 +21,7 @@ keys = Table("idempotency_keys", metadata,
 outbox = Table("outbox", metadata,
                Column("id", String(64), primary_key=True),
                Column("order_id", String(64), nullable=False),
+               Column("kind", String(16), nullable=False, server_default="M1"),
                Column("payload", JSON, nullable=False),
                Column("correlation_id", String(64), nullable=False),
                Column("status", String(20), nullable=False),

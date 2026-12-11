@@ -10,8 +10,8 @@
       "status": "integrating",
       "inventory": "apps/web/src/modules/m3/README.md",
       "contract": {
-        "path": "contracts/d-dependencies.md",
-        "version": "0.1.0",
+        "path": "contracts/d-identity.openapi.json",
+        "version": "1.0.0",
         "status": "proposed"
       },
       "marker_paths": [],
