@@ -1,102 +1,87 @@
-# Project rules for coding agents
+# AGENTS.md：本仓库对编码助手的规则
 
-## Document scope
+本文件对所有编码助手（Codex、Claude Code、Qoder 等）和所有模块生效。各模块目录下的 `AGENTS.md` 只能补充本模块规则，与本文件冲突时以本文件为准。这里只写「必须」与「禁止」；进度写在 `docs/requirements/traceability.md` 和各模块 `STATUS.md`。
 
-This repository-root `AGENTS.md` contains global rules for all coding agents and applies to every module. Read it together with any module-local `AGENTS.md` for the area being changed.
+## 1. 项目与边界
 
-Keep module-specific agent instructions and development documentation in the corresponding module directory: `services/m1/`, `services/m2/`, `services/m3/`, `services/d/`, or `apps/web/`. Use a module-local `AGENTS.md` for agent instructions and keep design, implementation, and test notes alongside that module's code. Module-local instructions may add detail but must not override these global rules. Keep shared requirements and decisions in `docs/` and cross-service contracts in `contracts/`, as described below.
+校园资源服务平台（软件过程管理与工程伦理课程 PJ）：M1 自习座位预约、M2 整教室预约与审批、M3 物业报修工单、D 公共层（D-01 身份与权限、D-02 空间与座位主数据、D-03 通知、D-04 操作审计、D-05 统一配置）。
 
-## Current phase
+| 路径 | 内容 | 主责 |
+| --- | --- | --- |
+| `services/d/` | d-api 与 d-worker；子域代码分别放在 `identity/`、主数据、`notifications/`、`audit/` | D-01、D-03：M3 组；D-02、D-05：M1 组；D-04：M2 组 |
+| `services/m1/` | m1-api 与 m1-scheduler | M1 组 |
+| `services/m2/` | m2-api 与 m2-worker | M2 组 |
+| `services/m3/` | m3-api 与 m3-worker | M3 组 |
+| `apps/web/` | 唯一的 Vue 应用；`src/shared/` 公共壳，`src/modules/<模块>/` 各模块页面 | 公共壳：M1-A；模块页面：各组 |
+| `contracts/` | 跨服务 OpenAPI 契约 | 提供方编写，消费方必须评审 |
+| `docs/` | 需求、设计、规划、决策、会议、冲刺 | 见 `docs/plan/01-分工与职责.md` |
+| `tests/integration/` | 对部署环境的跨模块集成测试 | 测试与质量负责人 |
 
-The repository contains the first scoped M1 and D-02 business implementation. M2/M3 and D-01/D-03/D-04 remain provider dependencies; consult module status records for implemented, tested and deployed boundaries. A contract proposal alone is not an available endpoint. Do not implement additional M1, M2, M3, or D features without a scoped task and acceptance criteria.
+- 每个服务只读写自己的 PostgreSQL schema（`d`、`m1`、`m2`、`m3`），使用自己的数据库账号；禁止跨 schema 访问。
+- 跨服务只通过 HTTP 契约调用；禁止 import 其他服务的内部代码。
+- `services/common.py`、`services/platform.py` 只放技术代码（应用外壳与 `/version`、错误格式、数据库与迁移、服务令牌校验），禁止放业务规则。
 
-## Sources of truth
+## 2. 需求与设计的来源
 
-1. `任务书.pdf` is the course brief and a versioned reference; do not alter or delete it.
-2. `docs/requirements.md` tracks requirements and unresolved decisions.
-3. `contracts/` contains proposed, versioned cross-service interface contracts. Contract status is stated in `contracts/README.md`.
-4. `docs/decisions/` records architecture choices. `proposed` does not mean the team has approved a decision.
+1. 课程任务书（仓库根目录的 PDF）只读，不得修改或删除。
+2. 需求：`docs/requirements/`。需求编号、业务规则、错误码、中文提示语、验收标准都以这里为准，错误码与提示语照抄。
+3. 设计与约定：`docs/design/`（架构与模块划分、统一技术约定、接口清单）；跨服务的字段与错误以 `contracts/` 为准。
+4. 决策：`docs/decisions/`；会议结论：`docs/meetings/`。
+5. 当天的工作范围：`docs/sprint/<日期>/` 中的任务卡。
 
-If these sources conflict, surface the conflict in the change description and request a team decision before implementing the disputed behavior.
+需求、设计、契约、代码之间冲突，或需求没写清楚时：停下来列出问题问人，禁止自行决定。需求基线冻结后，修改需求走 `docs/requirements/CR-模板.md`。
 
-## Boundaries
+## 3. 必须遵守的约定
 
-- `services/m1` (`services.m1.main:app`): individual seat search, reservation, check-in, breach history.
-- `services/m2` (`services.m2.main:app`): whole-room requests and approvals.
-- `services/m3` (`services.m3.main:app`): repair work orders.
-- `services/d` (`services.d.main:app`): shared identity/RBAC, room and seat master data, notifications, audit. Confirmed subdomain ownership: M1 owns D-02 master data; M2 owns D-01 identity/RBAC; M3 owns D-03 notifications and D-04 audit. The user explicitly confirmed this task allocation on 2026-10-27; see `docs/decisions/0002-d-ownership.md`. This confirmation does not approve interface/schema proposals, detailed shared-frontend assignments, integration coordination arrangements, or release duties.
-- `apps/web`: Vue Web client and browser-facing flows.
-- `contracts/`: public cross-service API contracts; no service imports another service's internals or accesses another service's schema.
+完整说明见 `docs/design/02-统一技术约定.md`，这里是摘要。
 
-Backend dependencies are managed by the root `pyproject.toml` and `uv.lock`; the Web client has its own npm lockfile in `apps/web`. Shared code may cover technical infrastructure, but must not hide cross-service business calls. Each FastAPI service has a separate ASGI entry point.
+- **接口路径**（2026-12-11 起保持现有风格）：D 与 M1 的公开接口为 `/api/v1/…`、内部接口为 `/internal/v1/…`；M2 为 `/api/m2/v1/…`；M3 为 `/api/m3/v1/…`。浏览器经 Nginx/Vite 访问 `/api/d/api/v1/…`、`/api/m1/api/v1/…`、`/api/m2/v1/…`、`/api/m3/v1/…`；`/internal/` 禁止对浏览器开放。
+- **错误**：新代码使用 `services/platform.py` 的 `Problem` 与 `install_errors()`（Problem Details：`type`、`title`、`status`、`code`、`detail`）。401 未登录，403 无权限，404 不存在或无权知道其存在，409 状态或并发冲突，422 输入错误，503 依赖不可用。依赖失败必须返回 503，禁止假装成功，禁止回退到任何演示身份或模拟结果。
+- **身份与权限**：每个公开请求都经 D-01 校验（`GET /api/v1/auth/me`），结果不得缓存到单个请求之外；权限名以 `docs/requirements/00-需求说明与模板.md` §6.1 为准，在代码中集中定义常量；资源级判断（是不是本人、是不是本院系）由业务服务自己做，前端隐藏按钮不算授权。
+- **服务令牌**：变量名为 `<被调用方>_<调用方>_TOKEN`（如 `D_M2_TOKEN`、`M1_M2_TOKEN`），被调用方用 `require_service_caller()` 校验；令牌只放在后端环境变量与部署机密中，禁止进入前端产物、日志和仓库。
+- **时间**：一律 UTC，接口使用 RFC 3339 并带 `Z`；时段为半开区间 `[开始, 结束)`，到达截止时刻即视为超时；「日期」「开放时间」按 `Asia/Shanghai` 计算；业务逻辑中禁止直接调用 `datetime.now()`，使用可替换的时钟。
+- **幂等与并发**：新建类 POST 必须带 `Idempotency-Key`；有状态对象带 `version`，不一致返回 409；同一资源的竞争由数据库约束或行锁仲裁，并有并发测试。
+- **可靠投递**：通知、审计、跨模块写回必须经本服务的发件箱，与业务状态在同一事务中写入；网络调用禁止放在数据库事务里；重试必须使用同一请求体与幂等键。
+- **数据库**：迁移必须版本化（D、M1 为 SQL 文件，M2、M3 为 Alembic），能从空库一次重放到最新；已合并的迁移文件禁止修改或删除；新迁移的编号按当天任务卡的预留；种子脚本与迁移分离且幂等；禁止手工改库；同一个版本里禁止删除或重命名仍被使用的列（保证生产可以回退）。
+- **依赖**：禁止新增依赖（`pyproject.toml`、`uv.lock`、`apps/web/package.json`、`apps/web/package-lock.json`），除非架构与契约负责人批准；依赖变更必须单独成一个 PR。
+- **前端**：只有一个 Vue 应用；新页面写在 `src/modules/<模块>/` 自己的路由文件里；`src/shared/` 禁止 import 业务模块；HTTP 请求统一使用 `src/shared/api/client.ts`。
+- **隐私与安全**：禁止在代码、日志、测试数据、审计记录中写入真实密码、令牌、签到码；只使用合成数据；统计类接口禁止返回学生身份。
 
-The M2/M3 to M1 seat-status writeback must use a network API. M1 must retain provenance for changes caused by M1, M2, and M3. Use stable room IDs from D, UTC timestamps in APIs, and half-open time intervals `[start, end)`.
+## 4. 常用命令
 
-## Web collaboration
+- 安装后端依赖：`uv sync --frozen`
+- 安装前端依赖：`npm --prefix apps/web ci`
+- 全量检查（需要 Docker，会临时启动 PostgreSQL）：`bash scripts/check.sh`
+- 本机启动全部服务：`python3 scripts/dev.py`
+- 执行某个服务的迁移：`python -m services.d.migrate`（m1、m2、m3 同理）
+- 生成演示数据：`python -m services.d.seed --profile demo`
 
-Keep `apps/web` as one Vue application. Organize business pages, components, API adapters, and route definitions under `src/modules/<module>/`, with each business module group responsible for its own directory. Shared UI, layout, authentication state, and HTTP infrastructure belong under `src/shared/`; they must not depend on business-module internals.
+## 5. 完成定义（每个 PR 都要满足）
 
-Read `apps/web/AGENTS.md` before changing the Web client. It defines frontend ownership, shared-file review, style and state boundaries, and integration checks. Changes to the application shell, root router, global styles, shared components, dependency manifests/lockfiles, or Web build/deployment configuration require coordination and review by the relevant maintainers and affected module groups. No individual frontend maintainer is assigned by these rules; identify integration and review responsibility in the task or PR.
+1. 关联需求或验收编号；测试名包含验收编号（如 `test_D_01_01_AC3_...`）。
+2. 测试使用真实 PostgreSQL；禁止 mock 被测逻辑；外部模块的替身只能出现在测试代码中，禁止进入运行时代码。
+3. 对关键规则做一次「故意破坏」检查：测试必须失败，恢复后通过，结果写进 PR。
+4. `bash scripts/check.sh` 通过。
+5. 更新本模块 `STATUS.md`（不超过 60 行：已完成的需求、可用接口与页面、未完成项及原因）。
+6. 接口变化同步更新 `contracts/`；需求变化走变更单。
+7. 按 `.github/pull_request_template.md` 填写 PR，包括「AI 使用说明」。
 
-## Cross-module collaboration and develop synchronization
+## 6. AI 协作规则
 
-Attempt to synchronize `develop` only when the current task actually needs capabilities or coordinated changes from another business module or a shared module such as D. Independent work within one module does not require a fetch at task start or on every message. Frontend and backend work belonging to the same business module is not by itself cross-module collaboration. Identify the concrete dependency and allowed directories in the task notes first.
+1. 只按人写的任务卡工作（`docs/ai/task-card.md` 或 `docs/sprint/` 中的卡片），只修改卡片允许的路径。
+2. 先用不超过 10 行给出方案（改哪些文件、表或接口、测试清单），人确认后再写代码。
+3. 小步提交，提交信息为 `<type>(<scope>): <中文说明> [<需求号>]`，最后一行写 `AI-Assisted: <工具名>`。
+4. 禁止：自动合并分支，自动解决与他人分支的冲突，force push，发布到生产，设置定时自动运行的开发任务。
+5. 业务规则不确定、需要修改别人负责的文件、需要新增依赖时，停下来问人。
+6. 结束时报告：改动摘要、测试与变异检查结果、未完成或有疑问的地方。
 
-1. When collaboration is needed, inspect the current branch, HEAD, working tree, configured remotes, and any unfinished merge/rebase or unresolved conflicts. Preserve all existing changes. Use the confirmed team remote, normally the existing `origin`; do not invent a remote or silently substitute another base branch.
-2. Fetch the remote `develop` branch and verify the fetched remote-tracking SHA. For `origin`, an explicit command is `git fetch origin refs/heads/develop:refs/remotes/origin/develop`. If the remote/branch is missing or the fetch fails, record that the latest remote state is unconfirmed. Describe what the current checkout provides without claiming the remote module also lacks the capability. Independent work within the authorized module may continue; integration depending on unavailable code must remain explicitly unverified.
-3. If the fetched `<remote>/develop` commit is already an ancestor of HEAD, no branch update is needed. Otherwise, if HEAD is an ancestor of that commit, the index and tracked working files are clean, and no untracked file would be overwritten, this rule authorizes `git merge --ff-only <remote>/develop` on the assigned working branch. Unrelated untracked reference files such as `任务书.pdf` do not by themselves prevent synchronization and must remain untouched.
-4. If histories have diverged, the file-safety conditions above are not met, or a Git operation is unfinished, preserve the checkout and report the required human integration. The fetched module status and contracts may be inspected read-only, for example with `git show <remote>/develop:<path>`, to distinguish code present on develop from code integrated into the working branch. Do not automatically stash, commit, discard, reset, rebase, cherry-pick, create a merge commit, or resolve conflicts to force synchronization.
-5. After a branch update, re-read the applicable `AGENTS.md`, module status records and dependency contracts from that checkout. When only inspecting a fetched ref, label its evidence with that ref and SHA. Record why synchronization was needed, the time, remote, working branch, fetched `develop` SHA, resulting HEAD, and outcome in the task notes or the current module's handoff record. Validate the actual checked-out code; reading a remote ref is not evidence of successful local integration.
-6. If the needed capability is not implemented in another business module, explain the missing interface or behavior, its effect on the current task, and the next integration step. Record the gap in the current module's task/status; do not implement or edit that other module's code, tests, rules or status files to fill it. Consumer-owned temporary substitutes may support parallel development under the rules below. A planned contract, static page or substitute is not an available provider capability. Report partial completion and the unverified dependency honestly.
+## 7. 分支与发布
 
-The authored changes for a module task stay within that business module's authorized frontend/backend directories. D and other clearly identified shared infrastructure are exceptions when needed by the task: define the requirement, limited scope and acceptance criteria before implementing shared changes, update their contracts/status when affected, and obtain the normal affected-owner review before merge. This exception does not change the confirmed D subdomain ownership or authorize unrelated shared features. Impacts on other business modules are described in the current task/PR for their owners to handle.
+- `main` 对应生产，`develop` 对应集成与测试环境。功能分支命名为 `feat|fix|docs|test|chore/<范围>-<需求号>-<简述>`，从 `develop` 拉出，尽量当天合并。
+- 合并必须经 PR，并至少有 1 名其他组成员批准；契约与公共代码由架构与契约负责人批准，迁移由数据库与迁移负责人批准，流水线与部署文件由发布经理批准（`.github/CODEOWNERS` 由发布经理配置）。
+- 只在合并窗口合并；合并冲突由 PR 作者手工解决。
+- 生产发布必须经人工审批并打版本标签；回退使用 `rollback` 工作流。
 
-The permitted fast-forward synchronizes already-integrated team code into the checkout; subsequent authored edits still follow the module boundaries above. This limited authorization does not permit moving `main`, a release branch or detached HEAD to `develop`, merging work into `develop`, pushing, force-pushing or releasing. Other branch merges and conflict handling remain subject to the human-review rules below.
+## 8. 模块局部规则
 
-## Parallel development and temporary dependencies
-
-Implement the current module's scoped business behavior while keeping its external dependency surface as small as the acceptance criteria allow. When a provider is unavailable or its integration is unverified, the consuming module may implement a minimal, replaceable development/test substitute. Create substitutes only for an explicit task with acceptance criteria, not merely to fill scaffold directories. This permission does not bypass contract review or the conditional develop inspection above, or authorize implementing another group's business module.
-
-1. Keep substitutes in isolated files or directories within the consuming module's authorized frontend/backend scope, behind an explicit dependency interface or adapter. Do not copy the provider's full business logic, access its schema, or modify its code, tests, rules or status records. Actual shared infrastructure changes still follow the scoped shared-change and review rules above.
-2. Use the applicable contract and record its path, version and approval status. If the contract is still proposed or missing, record the temporary assumptions and unresolved differences; shared interface proposals belong in `contracts/`. Such assumptions support local development only and do not settle disputed business rules or commit the provider to an interface.
-3. Implement only the responses, synthetic data and behavior needed to exercise the consumer's acceptance criteria, including relevant failure cases such as rejection, conflict or timeout. Keep the consumer's business logic and error handling real. Tests may replace external dependencies, but must not replace the behavior being tested.
-4. Enable substitutes only through explicit development/test configuration. Normal runtime and deployment configuration must use real dependencies; a real-service failure must not silently fall back to simulated success. Record the active dependency mode in development/demo output so simulated behavior is identifiable.
-5. Mark temporary files, or their dedicated directory README, with `TEMPORARY-DEPENDENCY` and a stable dependency ID. Maintain a cleanup inventory in the module's task notes, linked from its `STATUS.md`: consumer and provider, missing capability, contract version/status, assumptions, exact temporary paths and configuration, activation method, owning/integrating groups, replacement trigger, required integration checks, and the code that must remain. A marker alone is not a deletion instruction.
-6. Report implementation and verification separately: the consumer behavior implemented, scenarios verified with substitutes, and real-provider integration still unverified. Substitute tests do not establish provider availability, real authentication, cross-service state changes or deployment readiness. M2/M3 to M1 writeback still requires a real network API and actual state/provenance verification for integrated acceptance.
-7. When the real provider is available, an integration task must identify the responsible groups and authorized replacement paths, reconcile contract differences, switch to the real adapter, and run the relevant integration checks. After those pass, remove the inventoried temporary implementation, temporary fixtures and activation/startup configuration, rerun affected checks including `bash scripts/check.sh`, and update the consumer's task/status with evidence and remaining gaps. Preserve its business logic, real API client, error handling and lasting behavioral tests.
-8. Other groups may perform the cleanup only within that integration task's authorized scope. A disposable marker does not authorize automatic conflict resolution, discarding existing working-tree changes, deleting whole modules, or overwriting a provider implementation. Existing human-review and merge rules continue to apply.
-
-Use the temporary-dependency section of `docs/ai-task-template.md` to define this scope before implementation and record the replacement outcome at handoff.
-
-### Discovering and handing off dependency completion
-
-Each consumer maintains `DEPENDENCIES.json` next to its module/shared-auth code, linked from its `STATUS.md` and detailed temporary inventory. Each provider maintains `PROVIDES.json` in its service directory. Keep provider readiness separate from consumer integration; see `docs/temporary-dependency-handoff.md` for the schema and commands. The report is derived from these records, not a shared progress table.
-
-When completing or changing a provider capability, update its capability record with the verified implementation revision, contract and evidence, then run `python3 scripts/check-dependencies.py --provider <capability-id>` (or `--provider-owner <group>`). Include affected dependency IDs, consumer owners and next integration actions in the task/PR handoff. Do not mark consumers complete or edit another module merely because the provider is ready. Consumer owners update their own integration state and versioned evidence; keep cleaned records for traceability.
-
-The default check rejects inconsistent registries, unregistered source markers and cleanup claims that still have temporary code markers. It reports outstanding integrations without blocking parallel provider work. Use a scoped `--require-complete` for integration acceptance after real checks and cleanup. Neither a ready declaration nor registry validation proves real authentication, delivery, deployment or compatibility. These commands do not authorize automatic cleanup, messaging, merges or pushes; existing task scopes apply.
-
-## Module status and agent handoff
-
-Read `docs/module-status.md`, the affected module's `STATUS.md`, and the status and approved contracts of any provider the task will call. When collaboration is needed, apply the conditional develop procedure above and refresh those records before relying on the provider. These files are repository handoff records, not shared chat memory. If a status entry is stale or contradicts code or a contract, verify the evidence and report the discrepancy before relying on the capability. A proposed contract must never be treated as an available endpoint.
-
-Maintain backend handoff records at `services/m1/STATUS.md`, `services/m2/STATUS.md`, `services/m3/STATUS.md`, and `services/d/STATUS.md`. Each frontend module maintains `apps/web/src/modules/<module>/STATUS.md`; `apps/web/STATUS.md` covers only the common shell and shared infrastructure. Keep `docs/module-status.md` as a stable link index so normal module work does not require editing one shared progress table.
-
-Before reporting a task complete, update the affected status records in the same change as the code. Record the update date, associated requirement IDs, completed behavior and source paths, available endpoints or frontend entry points, contract versions, verification commands/results, dependencies, unresolved issues, and the next integration step. Separate what is implemented, what has been tested, and what is deployed; include PR/commit, environment, release and migration evidence when available, and explicitly mark unknown or unverified fields. Keep a short handoff history with links to task notes rather than duplicating detailed logs. Do not invent a review, deployment, passing test, or implementation claim.
-
-API request/response fields, errors, authentication, examples, and compatibility rules remain in `contracts/`; status records link to these definitions and state whether they are proposed, implemented, or verified. Update affected requirement traceability and shared contract compatibility notes when behavior or interfaces change. Record frontend/backend integration gaps even when one side is complete; describe other business modules' required follow-up in the current task/status for their owners instead of editing their records. Keep credentials and personal data out of all handoff records.
-
-Agents in the same checkout can read these files immediately. Other branches, worktrees, or teammates receive them through the normal code-and-documentation commit/PR workflow; local edits are not automatically synchronized or deployed. Each task must preserve the distinction between its working tree and an integrated or released version.
-
-## Change workflow
-
-1. For a feature task, use `docs/ai-task-template.md` to identify requirement IDs, scope, acceptance criteria, affected contract and schema, and verification before coding.
-2. Change shared contracts first; review cross-module, D, and schema changes with the affected module owners. Update the contract version or compatibility note when needed.
-3. Keep migrations versioned, replayable from an empty database, and separate from idempotent seed data. Never rely on manual database edits.
-4. Run `bash scripts/check.sh` before requesting review. It checks the contract file, backend HTTP smoke behavior, Vue types, and Web build. Future tests should exercise behavior and fail when that behavior is deliberately broken; do not mock the unit under test.
-5. Commit small, reviewable changes with the reason in the message. A human reviews AI changes and resolves merge conflicts. Do not merge branches or release to production on behalf of the team without a specific task.
-6. Keep credentials and real student data out of the repository. Use least privilege and update `docs/ethics-log.md` with decisions affecting privacy, fairness, or accessibility as they arise.
-
-## Branch and release convention (proposed)
-
-The proposed convention uses `m1`, `m2`, and `m3` for module work; integration would use reviewed pull requests into `develop`, with releases from reviewed `main` and a tag. A later delivery stage plans automatic testing deployments after integration; production would require human approval and a rollback path. Record the deployed tag and migration version when that pipeline exists. The collaboration-triggered develop synchronization rule above applies now; the remaining branch naming, review and release convention must be ratified by the team before being used as a gate.
+`services/m2/AGENTS.md`、`services/m3/AGENTS.md`、`apps/web/AGENTS.md` 等只补充本模块的技术细节。与本文件或当天任务卡冲突时，以本文件和任务卡为准，并在 PR 中指出冲突，交由该模块负责人修改。
