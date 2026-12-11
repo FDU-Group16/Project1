@@ -37,8 +37,16 @@ jobs:
         run: |
           python3 scripts/test-staging-images.py
           python3 scripts/test-offline-release.py
-      - name: Check staging Compose configuration
-        run: DEPLOY_SHA="$GITHUB_SHA" docker compose --env-file .env.example -f compose.staging.yaml config --quiet
+      - name: Check authorized staging role selection
+        run: |
+          docker pull --platform linux/amd64 postgres:18-alpine
+          PYTHONPATH=. uv run --frozen python docker/staging-picker/test_picker.py
+      - name: Validate production and staging Compose configurations
+        env:
+          DEPLOY_SHA: ${{ github.sha }}
+        run: |
+          docker compose --env-file .env.example -f compose.staging.yaml config --quiet
+          docker compose --env-file .env.example -f compose.staging.yaml -f compose.staging-web.yaml config --quiet
 
   build-main:
     name: Request exact main build on dev

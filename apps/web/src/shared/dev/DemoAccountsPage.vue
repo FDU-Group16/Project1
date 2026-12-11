@@ -1,8 +1,9 @@
 <script setup lang="ts">
 import { onBeforeUnmount, ref } from 'vue';
-import { useRouter } from 'vue-router';
-import { auth } from '../auth';
-import { lock, switchAccount, switchError, switching, unlocked } from './switch-account';
+import { onBeforeRouteLeave, useRouter } from 'vue-router';
+import { auth, setSession } from '../auth/session';
+import { errorMessage } from '../api/client';
+import { activating, activationError, requestDemoSession } from './switch-account';
 
 const accounts = [
   ['stu-cs-01', '张同学', '学生', '计算机学院'],
@@ -21,34 +22,47 @@ const accounts = [
   ['sysadmin', '系统管理员', '系统管理员', '行政与后勤'],
 ] as const;
 const router = useRouter();
-const enteredPassword = ref('');
-onBeforeUnmount(() => { enteredPassword.value = ''; });
+const switching = ref(false);
+const switchError = ref('');
+let attempt: AbortController | undefined;
+onBeforeRouteLeave(() => { attempt?.abort(); });
+onBeforeUnmount(() => { attempt?.abort(); });
 
 async function choose(username: string) {
-  const login = switchAccount(username, enteredPassword.value);
-  enteredPassword.value = '';
-  if (await login && router.currentRoute.value.path === '/test') await router.replace('/');
+  if (activating.value || switching.value) return;
+  switching.value = true;
+  switchError.value = '';
+  activationError.value = '';
+  const epoch = auth.epoch;
+  const controller = new AbortController();
+  attempt = controller;
+  const timeout = setTimeout(() => controller.abort('timeout'), 15_000);
+  try {
+    const result = await requestDemoSession(username, controller.signal);
+    if (controller.signal.aborted || auth.epoch !== epoch) return;
+    setSession(result);
+    await router.replace('/');
+  } catch (cause) {
+    if (controller.signal.reason === 'timeout') switchError.value = '切换请求超时，请重试。';
+    else if (!controller.signal.aborted && auth.epoch === epoch) switchError.value = errorMessage(cause);
+  } finally {
+    clearTimeout(timeout);
+    attempt = undefined;
+    switching.value = false;
+  }
 }
 </script>
 <template>
   <section aria-labelledby="accounts-title">
     <header class="feature-header"><h1 id="accounts-title">切换演示账号</h1>
-      <p>选择一个账号进入首页，体验该角色的实际权限。</p>
+      <p>选择演示账号后进入团队测试站，操作会更新共享测试数据。</p>
     </header>
-    <div class="feature-panel ui-panel">
-      <p v-if="auth.session">当前登录为 {{ auth.session.user.displayName }}。切换会先退出当前账号。</p>
-      <div v-if="unlocked" class="feature-row"><span>本标签页已解锁</span>
-        <button class="ui-button" :disabled="switching" @click="lock">锁定切换面板</button></div>
-      <label v-else class="feature-field">演示口令
-        <input v-model="enteredPassword" type="password" autocomplete="off" maxlength="200" :disabled="switching" aria-describedby="password-hint" />
-      </label>
-      <p id="password-hint" class="feature-note">首次选择账号时验证口令。刷新、退出登录或锁定面板后需重新输入。</p>
-      <p v-if="switchError" class="feature-error" role="alert">{{ switchError }}</p>
-      <p v-if="switching" role="status">正在切换账号…</p>
-    </div>
+    <p v-if="auth.session" class="feature-note">当前登录为 {{ auth.session.user.displayName }}。</p>
+    <p v-if="activationError || switchError" class="feature-error" role="alert">{{ activationError || switchError }}</p>
+    <p v-if="activating || switching" role="status">{{ activating ? '正在验证团队测试链接…' : '正在切换账号…' }}</p>
     <div class="accounts-grid" aria-label="演示账号">
       <button v-for="[username, name, role, dept] in accounts" :key="username" type="button"
-        class="ui-button account-option" :disabled="switching || (!unlocked && !enteredPassword)" @click="choose(username)">
+        class="ui-button account-option" :disabled="activating || switching" @click="choose(username)">
         <strong>{{ name }} · {{ username }}</strong><span>{{ role }} · {{ dept }}</span>
       </button>
     </div>
@@ -59,5 +73,4 @@ async function choose(username: string) {
 .accounts-grid { display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 210px), 1fr)); }
 .account-option { align-items: flex-start; flex-direction: column; padding: 15px; text-align: left; }
 .account-option span { font-size: 12px; color: var(--color-muted); }
-.feature-field { max-width: 28rem; }
 </style>

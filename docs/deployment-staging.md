@@ -83,6 +83,16 @@ done
 
 生产在 `$HOME/campus-resource-production/releases/<SHA>/` 保留 `release.json`、`images.tar.gz` 和部署源文件。清单含 main SHA、API/Web/PostgreSQL/Mailpit 四种镜像的 Docker 内容 ID、归档 SHA-256。校验通过后按本地 ID 建立 Compose 标签，运行迁移和健康检查。用 `python3 scripts/production-bundle.py verify <SHA> <发布目录>` 可离线复核交付物。备份对应发布目录与 `deployments.log`，即使 Actions artifact 过期仍可回退。镜像导出与生产离线导入的隔离回归可在有 Docker 的本机执行 `python3 scripts/test-offline-release.py`。[离线校验工具](../scripts/production-bundle.py)
 
+## 开发站免密码选角
+
+在 staging 主机运行以下命令，将输出的链接私下交给测试者。每个浏览器首次进入时使用一条新链接。测试者点击角色即可使用同一 staging 主站的座位、审批和工单数据。十分钟内使用链接后，该浏览器可在两小时内从 `/test` 继续换号。[账号、职责和权限](staging-demo-roles.md)
+
+```bash
+bash "$HOME/campus-resource-staging/current/scripts/staging-test-link.sh"
+```
+
+如果团队已有 HTTPS 开发站，在 staging 私有 `.env` 中将 `STAGING_PICKER_ORIGIN` 设为该站完整来源（协议、主机、可选端口），按常规 staging 流程更新 D。缺省地址为 `http://127.0.0.1:18110`，供通过已有开发者 SSH 访问渠道的测试者使用。在允许转发的开发者 SSH 连接中，将本地 18110 转发到开发站回环 Web 端口（默认 80）。其他公网 HTTP 地址可显示说明，不能用来激活邀请。正式环境只使用基础 Compose。
+
 ## 生产版本回退
 
 1. 在 GitHub Actions 选择 **Roll back production → Run workflow**，分支选 `main`，在 `target_tag` 填入已发布的版本，如 `v1.0.0`。目标须为 `vX.Y.Z` 格式，指向 `main` 历史中的提交。

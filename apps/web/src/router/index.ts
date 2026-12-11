@@ -1,11 +1,14 @@
 import { createRouter, createWebHistory } from 'vue-router';
 import { nextTick, watch } from 'vue';
 import { auth, restoreIdentity, hasPermission } from '../shared/auth';
+import { activateFromAddress } from '../shared/dev/switch-account';
 import { demoAccountsLink } from '../shared/dev/link';
 import { dRoutes } from '../modules/d/routes';
 import { m1Routes } from '../modules/m1/routes';
 import { m2Routes } from '../modules/m2/routes';
 import { m3Routes } from '../modules/m3/routes';
+
+if (import.meta.env.MODE === 'staging') activateFromAddress();
 
 export const router = createRouter({
   history: createWebHistory(import.meta.env.BASE_URL),
@@ -52,6 +55,12 @@ export const router = createRouter({
 });
 
 router.beforeEach(async to => {
+  // Already-open tabs may receive another invite through a same-document link.
+  if (import.meta.env.MODE === 'staging' && /^\/test\/?$/.test(to.path) && new URLSearchParams(to.hash.slice(1)).has('invite')) {
+    activateFromAddress();
+    return { path: to.path, query: to.query, hash: '', replace: true };
+  }
+  if (import.meta.env.MODE === 'staging' && /^\/test\/?$/.test(to.path) && !window.isSecureContext) return;
   await restoreIdentity();
   if (to.meta.requiresAuth && !auth.session) return { path: '/login', query: { redirect: to.fullPath } };
   if (Array.isArray(to.meta.permissionsAny) && !to.meta.permissionsAny.some(permission => typeof permission === 'string' && hasPermission(permission))) return '/403';
