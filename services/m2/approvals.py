@@ -215,6 +215,12 @@ def decide_task(
             raise Problem(404, "TASK_NOT_FOUND", "审批任务不存在")
         pre_task, pre_app = pre_row
         _check_approver_permission(user, pre_task, pre_app)
+        if pre_task.status == "EXPIRED" or (
+            pre_task.status == "PENDING" and current_time >= _utc(pre_task.deadline_at)
+        ):
+            raise Problem(409, "TASK_EXPIRED", "审批任务已超时")
+        if pre_task.status != "PENDING" or pre_task.version != version:
+            raise Problem(409, "TASK_ALREADY_HANDLED", "该任务已被其他审批人处理")
         needs_venue_pool = decision == "approve" and pre_task.level == "DEPT"
         applicant_id = pre_app.applicant_id
 

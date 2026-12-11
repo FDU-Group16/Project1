@@ -405,6 +405,27 @@ class ApprovalPostgresTests(unittest.TestCase):
         self.assertEqual(late_approve.status_code, 409)
         self.assertEqual(late_approve.json()["code"], "TASK_EXPIRED")
 
+        # M2-08-AC3: expired PENDING DEPT task must return 409 even when D directory is unavailable.
+        u_cs = User(id="u-approver-cs", displayName="刘老师", departmentId="CS", permissions=["approval:dept"])
+
+        class _BrokenDirectoryClients:
+            def approvers(self, permission, department_id=None):
+                raise Problem(503, "DEPENDENCY_UNAVAILABLE", "目录不可用")
+
+        with self.assertRaises(Problem) as expired_ctx:
+            approvals.decide_task(
+                self.factory,
+                _BrokenDirectoryClients(),
+                u_cs,
+                task_id,
+                decision="approve",
+                version=1,
+                note=None,
+                now=deadline,
+            )
+        self.assertEqual(expired_ctx.exception.status, 409)
+        self.assertEqual(expired_ctx.exception.code, "TASK_EXPIRED")
+
         # M2-08-AC1 / AC4 / AC5: at exact deadline (now == deadline), two concurrent workers expire once.
         with ThreadPoolExecutor(max_workers=2) as pool:
             counts = list(
