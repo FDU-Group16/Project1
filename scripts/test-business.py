@@ -11,6 +11,9 @@ import subprocess
 import sys
 import time
 
+import psycopg
+from psycopg import sql
+
 ROOT = Path(__file__).resolve().parents[1]
 
 
@@ -20,6 +23,24 @@ def docker(*args):
         # Never include command arguments: they can carry ephemeral passwords.
         raise RuntimeError('Docker test database command failed. Ensure Docker is running and postgres:18-alpine is available.')
     return result.stdout.strip()
+
+
+def provision_m2_disposable_database(*, admin_url, port):
+    """Only called for the new container owned by this run, never --external.
+
+    A separate database/ordinary role lets the M2 guard reject shared or
+    superuser test targets. Do not reuse this as a runtime provisioning entry.
+    """
+    password = secrets.token_hex(24)
+    with psycopg.connect(admin_url, autocommit=True) as conn:
+        conn.execute(sql.SQL('CREATE ROLE m2_a_test LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE PASSWORD {}')
+                     .format(sql.Literal(password)))
+        conn.execute('CREATE DATABASE m2_a_test OWNER m2_a_test')
+    return {
+        'M2_TEST_DATABASE_URL': f'postgresql+psycopg://m2_a_test:{password}@127.0.0.1:{port}/m2_a_test',
+        'M2_TEST_DATABASE_CONFIRM': 'm2_a_test',
+        'M2_TEST_DATABASE_PORT': str(port),
+    }
 
 
 def main():
@@ -32,6 +53,9 @@ def main():
         if args.external:
             for service in ('M1', 'D', 'M3'):
                 env[f'{service}_DATABASE_URL'] = env[f'TEST_{service}_DATABASE_URL']
+            for key in ('M2_TEST_DATABASE_URL', 'M2_TEST_DATABASE_CONFIRM', 'M2_TEST_DATABASE_PORT'):
+                if not env.get(key):
+                    raise RuntimeError('External checks require explicit isolated M2_TEST_DATABASE_* configuration')
         else:
             container = 'project1-check-' + secrets.token_hex(6)
             secret, m1_password, d_password, m3_password = [secrets.token_hex(24) for _ in range(4)]
@@ -51,6 +75,8 @@ def main():
                 url = f'postgresql://campus_{service.lower()}:{password}@127.0.0.1:{port}/campus_test'
                 env[f'{service}_DATABASE_URL'] = env[f'TEST_{service}_DATABASE_URL'] = url
             subprocess.run([sys.executable, 'scripts/provision-databases.py'], cwd=ROOT, env=env, check=True)
+            env.update(provision_m2_disposable_database(admin_url=env['DATABASE_ADMIN_URL'], port=port))
+        subprocess.run([sys.executable, '-m', 'services.m2.tests.run_postgres'], cwd=ROOT, env=env, check=True)
         env.update(APP_ENV='test', M1_USE_DEV_DEPENDENCIES='1', D_USE_DEV_IDENTITY='1')
         for key in ('D_M1_TOKEN', 'M1_M2_TOKEN', 'M1_M3_TOKEN', 'M1_CHECKIN_SECRET'):
             env[key] = secrets.token_hex(32)
