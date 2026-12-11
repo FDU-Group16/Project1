@@ -31,8 +31,9 @@ from psycopg import sql
 
 ROOT = Path(__file__).resolve().parents[3]
 IDENTITIES = {
-    "dev-student-cs": {"displayName": "合成 CS 同学", "departmentId": "cs", "permissions": ["seat:reserve"]},
-    "dev-student-ee": {"displayName": "合成 EE 同学", "departmentId": "ee", "permissions": ["seat:reserve"]},
+    "dev-student-cs": {"displayName": "合成 CS 同学", "departmentId": "CS", "permissions": ["seat:reserve", "repair:report"]},
+    "dev-student-ee": {"displayName": "合成 EE 同学", "departmentId": "EE", "permissions": ["seat:reserve", "repair:report"]},
+    "seat-only-cs": {"displayName": "仅自习可预约", "departmentId": "CS", "permissions": ["seat:reserve"]},
     "dev-room-admin": {"displayName": "合成房间管理员", "departmentId": None, "permissions": ["room:manage"]},
     "dev-operator": {"displayName": "合成运营人员", "departmentId": None, "permissions": ["operations:read"]},
     "dev-repair-admin": {"displayName": "合成物业管理员", "departmentId": None, "permissions": ["repair:dispatch", "repair:report"]},
@@ -158,7 +159,7 @@ def run():
     env = os.environ.copy()
     env.update({f"{service}_DATABASE_URL": os.environ[f"TEST_{service}_DATABASE_URL"]
                 for service in ("M1", "D", "M3")})
-    for key in ("D_M1_TOKEN", "M1_M2_TOKEN", "M1_M3_TOKEN", "M1_CHECKIN_SECRET"):
+    for key in ("D_M1_TOKEN", "D_M3_TOKEN", "M1_M2_TOKEN", "M1_M3_TOKEN", "M1_CHECKIN_SECRET"):
         env[key] = secrets.token_hex(32)
     env.update(APP_ENV="test", M1_USE_DEV_DEPENDENCIES="1", D_USE_DEV_IDENTITY="0",
                D_BASE_URL=f"http://127.0.0.1:{ports['d']}", M3_MODE="production",
@@ -216,6 +217,11 @@ def run():
         return wait_status(order, "CLOSED")
 
     try:
+        # D-02 checks department codes against D-01 even when user identity comes
+        # from the HTTP fixture. Prepare the provider's own directory on every run.
+        seed_env = {**env, "D_BOOTSTRAP_ADMIN_PASSWORD": secrets.token_urlsafe(32)}
+        subprocess.run([sys.executable, "-m", "services.d.seed", "--profile", "prod"],
+                       cwd=ROOT, env=seed_env, check=True, stdout=subprocess.DEVNULL)
         with identity_provider() as identity_url:
             env.update(D_IDENTITY_URL=identity_url, M3_IDENTITY_BASE_URL=identity_url)
             for service in ("d", "m1", "m3"):
@@ -240,8 +246,7 @@ def run():
                     raise RuntimeError(f"{service} health readiness timed out")
 
             context = request("m3", "GET", "/api/m3/v1/context")
-            assert context["businessReady"] is True and context["directoryMode"] == "http"
-            assert context["mode"] == "production" and context["demoIdentities"] == []
+            assert context == {"mode": "production"}
             assert request("m3", "GET", "/api/m3/v1/me")["role"] == "reporter"
             request("m3", "GET", "/api/m3/v1/technicians", "dev-room-admin", expected=403)
             technicians = request("m3", "GET", "/api/m3/v1/technicians", "dev-repair-admin")["items"]
@@ -254,13 +259,17 @@ def run():
             seats = [request("d", "POST", f"/api/v1/rooms/{room['id']}/seats", "dev-room-admin", expected=201,
                              json={"number": f"M3-{number:02}", "socketType": "FIXED", "active": True}) for number in range(1, 4)]
             private = request("d", "POST", "/api/v1/rooms", "dev-room-admin", expected=201,
-                              json={**room_body, "code": room_body["code"] + "-EE", "name": room_body["name"] + " private", "departmentId": "ee"})
-            visible = request("m3", "GET", "/api/m3/v1/rooms")["items"]
-            assert room["id"] in {item["id"] for item in visible}
-            assert private["id"] not in {item["id"] for item in visible}
+                              json={**room_body, "code": room_body["code"] + "-EE", "name": room_body["name"] + " private", "departmentId": "EE"})
+            inactive = request("d", "POST", "/api/v1/rooms", "dev-room-admin", expected=201,
+                               json={**room_body, "code": room_body["code"] + "-OFF", "active": False})
+            visible = {item["id"] for item in request("m3", "GET", "/api/m3/v1/rooms")["items"]}
+            assert {room["id"], private["id"]} <= visible, "Reporters can report in all active departments"
+            assert inactive["id"] not in visible
+            request("d", "GET", f"/api/v1/rooms/{private['id']}", "seat-only-cs", expected=403)
+            request("m3", "GET", "/api/m3/v1/me", "seat-only-cs", expected=403)
             request("m3", "POST", "/api/m3/v1/work-orders", expected=422,
-                    headers={"Idempotency-Key": str(uuid4())}, json={"roomId": private["id"], "category": "other",
-                    "title": "越权房间必须拒绝", "description": "不可提交其他院系房间"})
+                    headers={"Idempotency-Key": str(uuid4())}, json={"roomId": inactive["id"], "category": "other",
+                    "title": "停用房间不可报修", "description": "验证服务端重新校验可报修房间"})
 
             # The existing M1/D integration uses tomorrow at 02:00 UTC; choose a
             # separate slot because M1 correctly blocks overlapping user bookings.

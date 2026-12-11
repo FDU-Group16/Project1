@@ -1,13 +1,9 @@
-"""TEMPORARY-DEPENDENCY M3-M1-DEV: standalone HTTP contract receipt fixture.
-
-This stores synthetic source receipts only. It is not an M1 seat-state provider.
-It must run as a separate loopback process and is never selected by production.
-"""
+"""Loopback-only M1 room-block receipt fixture for integration tests."""
 from copy import deepcopy
 import os
 from threading import Lock
 from fastapi import FastAPI, Header, HTTPException
-from .service import iso, utcnow
+from services.m3.service import iso, utcnow
 
 
 def create_stub():
@@ -45,7 +41,7 @@ def create_stub():
 app = create_stub()
 
 if __name__ == "__main__":
-    if os.getenv("M3_MODE") != "development":
-        raise SystemExit("M3_MODE=development is required for the HTTP fixture")
+    if os.getenv("M3_MODE") != "test":
+        raise SystemExit("M3_MODE=test is required for the HTTP fixture")
     import uvicorn
     uvicorn.run(app, host="127.0.0.1", port=3113)

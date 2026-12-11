@@ -22,7 +22,8 @@ def http_environment(environment):
     _, original, clock, deliveries = environment
     state = {
         "identities": {
-            "student": identity("student", ["seat:reserve"]),
+            "student": identity("student", ["repair:report"]),
+            "seat-only": identity("seat-only", ["seat:reserve"]),
             "room-admin": identity("room-admin", ["room:manage"]),
             "operator": identity("operator", ["operations:read"]),
             "admin": identity("admin", ["repair:dispatch", "repair:report"], None),
@@ -55,8 +56,7 @@ def http_environment(environment):
             return httpx.Response(200, json=state["roster"])
         return httpx.Response(404)
 
-    settings = replace(original.state.settings, directory_mode="http", m1_mode="http",
-                       identity_base_url="http://identity.invalid", d_base_url="http://rooms.invalid")
+    settings = replace(original.state.settings, identity_base_url="http://identity.invalid", d_base_url="http://rooms.invalid")
     directory = HttpDirectory(settings.identity_base_url, settings.d_base_url,
                               transport=httpx.MockTransport(receive))
     app = create_app(settings, directory=directory, db=original.state.db, clock=clock,
@@ -68,11 +68,11 @@ def http_environment(environment):
 def test_http_identity_is_revalidated_and_never_grants_room_admin_repair_authority(http_environment):
     api, _, state, _, _ = http_environment
     assert api.get(BASE + "/me", headers=auth("student")).json() == {"id": "student", "name": "student", "role": "reporter"}
-    for token in ("room-admin", "operator"):
+    for token in ("room-admin", "operator", "seat-only"):
         assert api.get(BASE + "/me", headers=auth(token)).status_code == 403
     state["identities"].pop("student")
     assert api.get(BASE + "/me", headers=auth("student")).status_code == 401
-    assert api.get(BASE + "/context").json()["demoIdentities"] == []
+    assert api.get(BASE + "/context").json() == {"mode": "test"}
 
 
 def test_rooms_use_current_user_token_and_visible_active_directory(http_environment):
@@ -96,7 +96,7 @@ def test_http_multirole_works_and_cannot_self_accept(http_environment):
     order = action(api, order, "assign", "admin", assigneeId="mixed").json()
     order = action(api, order, "start", "mixed").json()
     assert order["status"] == "BLOCK_PENDING"
-    app.state.worker.run_once()
+    app.state.worker.run_once(kinds=("M1",))
     order = api.get(BASE + "/work-orders/" + order["id"], headers=auth("mixed")).json()
     order = action(api, order, "complete", "mixed", note="已维修").json()
     assert order["status"] == "PENDING_ACCEPTANCE"
@@ -104,10 +104,11 @@ def test_http_multirole_works_and_cannot_self_accept(http_environment):
     assert action(api, order, "accept", "student").status_code == 200
 
 
-def test_report_permission_is_required_even_for_a_valid_repair_identity(http_environment):
+def test_M3_01_R1_report_permission_is_required_even_for_a_valid_repair_identity(http_environment):
     api, _, _, _, _ = http_environment
     assert api.get(BASE + "/me", headers=auth("worker")).status_code == 200
     assert create(api, token="worker").status_code == 403
+    assert create(api, token="seat-only").status_code == 403
     assert api.get(BASE + "/technicians", headers=auth("student")).status_code == 403
 
 
@@ -128,7 +129,7 @@ def test_roster_io_runs_outside_transaction_and_rechecks_version(http_environmen
     # A provider callback changes the order while the external roster is fetched.
     # SQLite BEGIN IMMEDIATE would fail if the network call held the first tx.
     state["on_roster"] = lambda: app.state.service.act(
-        order["id"], "cancel", Actor("student", "student", "reporter"),
+        order["id"], "cancel", Actor("student", "student", "reporter", frozenset({"repair:report"})),
         {"version": order["version"], "note": "目录响应前撤回"})
     result = action(api, order, "assign", "admin", assigneeId="worker")
     assert result.status_code == 409 and result.json()["error"]["code"] == "VERSION_CONFLICT"
@@ -170,11 +171,11 @@ def test_bad_roster_cannot_assign_and_unavailable_rooms_do_not_hide_existing_ord
 
 
 def test_production_without_complete_http_configuration_never_opens_database(tmp_path):
-    settings = Settings(directory_mode="http", identity_base_url="http://identity.invalid",
+    settings = Settings(identity_base_url="http://identity.invalid",
                         d_base_url="http://rooms.invalid", database_url="postgresql+psycopg://invalid/unreachable")
     app = create_app(settings)
     with TestClient(app) as api:
-        assert api.get(BASE + "/context").json()["businessReady"] is False
+        assert api.get(BASE + "/context").json() == {"mode": "production"}
         assert api.get(BASE + "/me", headers=auth("student")).status_code == 503
         assert app.state.db is None and app.state.worker is None
 
@@ -185,7 +186,7 @@ def test_development_records_cannot_be_reclassified_for_production(environment, 
     _, app, _, _, _ = http_environment
     with pytest.raises(ValueError, match="separate database"):
         app.state.service.assert_production_data()
-    assert original.state.service.list(Actor("admin-1", "admin", "admin"))
+    assert original.state.service.list(Actor("admin-1", "admin", "admin", frozenset({"repair:dispatch", "repair:report"})))
 
 
 def test_http_transport_failure_and_redirect_never_forward_user_secret():

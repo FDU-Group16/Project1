@@ -8,10 +8,8 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from sqlalchemy.exc import SQLAlchemyError
 from services.common import install_version
 from .database import Database
-from .dev_dependencies import DevelopmentDirectory
 from .http_directory import DirectoryFailure, HttpDirectory, valid_base_url
 from .m1_client import M1Client
-from .ports import UnavailableDirectory
 from .service import DomainError, WorkOrderService, utcnow
 from .settings import Settings
 from .worker import Worker
@@ -25,7 +23,7 @@ class StrictBody(BaseModel):
 
 class CreateBody(StrictBody):
     roomId: Annotated[str, Field(min_length=1, max_length=128)]
-    category: Literal["facilities", "electrical", "environment", "other"]
+    category: Literal["facilities", "electrical", "environment", "other", "NETWORK"]
     title: Annotated[str, Field(min_length=1, max_length=120)]
     description: Annotated[str, Field(min_length=1, max_length=4000)]
 
@@ -57,19 +55,15 @@ ACTION_MODELS = {"assign": AssignBody, "start": ActionBody, "complete": NoteBody
                  "rate": RateBody, "retry-sync": ActionBody}
 
 
-def create_app(settings=None, *, directory=None, db=None, clock=utcnow, m1_client=None):
+def create_app(settings=None, *, directory=None, db=None, clock=utcnow, m1_client=None, d_client=None):
     settings = settings or Settings.from_env()
     if directory is None:
-        directory = (DevelopmentDirectory() if settings.directory_mode == "development" else
-                     HttpDirectory(settings.identity_base_url, settings.d_base_url, settings.directory_timeout_seconds)
-                     if settings.directory_mode == "http" else UnavailableDirectory())
-    ready = not isinstance(directory, UnavailableDirectory)
-    if isinstance(directory, HttpDirectory):
-        ready = directory.configured
+        directory = HttpDirectory(settings.identity_base_url, settings.d_base_url, settings.directory_timeout_seconds)
+    if not isinstance(directory, HttpDirectory) and settings.mode != "test":
+        raise ValueError("M3 requires the real HTTP directory adapter outside tests")
+    ready = not isinstance(directory, HttpDirectory) or directory.configured
     if settings.mode == "production":
-        if ready and not isinstance(directory, HttpDirectory):
-            raise ValueError("Production requires the real HTTP directory adapter")
-        ready = (ready and settings.directory_mode == "http" and bool(settings.database_url) and valid_base_url(settings.m1_base_url)
+        ready = (ready and bool(settings.database_url) and valid_base_url(settings.m1_base_url)
                  and bool(settings.m1_token) and all(33 <= ord(c) <= 126 for c in settings.m1_token))
     owned_db = db is None
     service, worker = None, None
@@ -85,7 +79,7 @@ def create_app(settings=None, *, directory=None, db=None, clock=utcnow, m1_clien
         if settings.mode == "production":
             service.assert_production_data()
         client = m1_client or M1Client(settings.m1_base_url, settings.m1_token, settings.m1_timeout_seconds)
-        worker = Worker(service, client)
+        worker = Worker(service, client, d_client=d_client)
 
     @asynccontextmanager
     async def lifespan(app):
@@ -136,9 +130,7 @@ def create_app(settings=None, *, directory=None, db=None, clock=utcnow, m1_clien
 
     @app.get("/api/m3/v1/context")
     def context():
-        return {"mode": settings.mode, "directoryMode": settings.directory_mode,
-                "m1Mode": settings.m1_mode, "businessReady": ready,
-                "demoIdentities": directory.demo_identities() if ready and isinstance(directory, DevelopmentDirectory) else []}
+        return {"mode": settings.mode}
 
     @app.get("/api/m3/v1/me")
     def me(actor=Depends(identity)):

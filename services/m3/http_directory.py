@@ -1,8 +1,4 @@
-"""Real D HTTP consumer; failures never select a development identity.
-
-CONTRACT-ASSUMPTION M3-D-DEV: repair permissions/technician endpoint are a
-consumer proposal in contracts/m3-directory-dependencies.md, not a D-01 provider.
-"""
+"""Consume D-01 identity and D-02 room directories with the current user token."""
 import json
 from urllib.parse import urlsplit
 import httpx
@@ -45,12 +41,14 @@ def identity_record(value, bearer=""):
     permissions = frozenset(value["permissions"])
     role = ("admin" if "repair:dispatch" in permissions else
             "technician" if "repair:work" in permissions else
-            "reporter" if permissions & {"repair:report", "seat:reserve"} else "unavailable")
+            "reporter" if "repair:report" in permissions else "unavailable")
     return Actor(value["id"], value["displayName"], role, permissions, value["departmentId"], bearer)
 
 
 class HttpDirectory:
-    def __init__(self, identity_base_url, d_base_url, timeout=3, *, transport=None):
+    source = "http"
+
+    def __init__(self, identity_base_url, d_base_url, timeout=2, *, transport=None):
         self.identity_base_url, self.d_base_url = identity_base_url.rstrip("/"), d_base_url.rstrip("/")
         self.timeout, self.transport = timeout, transport
 

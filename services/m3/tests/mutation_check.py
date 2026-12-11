@@ -75,6 +75,7 @@ def main():
         baseline = sandbox / "baseline"
         (baseline / "services").mkdir(parents=True)
         shutil.copy2(repository / "services/__init__.py", baseline / "services/__init__.py")
+        shutil.copy2(repository / "services/platform.py", baseline / "services/platform.py")
         shutil.copytree(
             repository / "services/m3", baseline / "services/m3",
             ignore=shutil.ignore_patterns("__pycache__", ".pytest_cache", "*.db", "*.db-*", "*.sqlite*", ".data"),

@@ -56,7 +56,7 @@ def main():
     env = os.environ.copy()
     env.update({f"{service}_DATABASE_URL": os.environ[f"TEST_{service}_DATABASE_URL"]
                 for service in ("M1", "D", "M3")})
-    for key in ("D_M1_TOKEN", "M1_M2_TOKEN", "M1_M3_TOKEN", "M1_CHECKIN_SECRET"):
+    for key in ("D_M1_TOKEN", "D_M3_TOKEN", "M1_M2_TOKEN", "M1_M3_TOKEN", "M1_CHECKIN_SECRET"):
         env[key] = secrets.token_hex(32)
     env.update(APP_ENV="test", M1_USE_DEV_DEPENDENCIES="1", D_USE_DEV_IDENTITY="0",
                D_BASE_URL=f"http://127.0.0.1:{ports['d']}", M3_MODE="production", M3_DIRECTORY_MODE="http",

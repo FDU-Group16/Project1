@@ -35,12 +35,10 @@ def contract():
     }
     schemas["Context"] = obj({
         "mode": {"type": "string", "enum": ["production", "development", "test"]},
-        "directoryMode": string, "m1Mode": string, "businessReady": {"type": "boolean"},
-        "demoIdentities": array(obj({"id": string, "name": string, "role": role, "token": string})),
     })
     schemas["WorkOrder"] = obj({
-        "id": string, "roomId": string, "roomName": string,
-        "category": {"type": "string", "enum": ["facilities", "electrical", "environment", "other"]},
+        "id": string, "code": {"type": "string", "pattern": "^WO-[0-9]{8}-[0-9]{4}$"}, "roomId": string, "roomName": string,
+        "category": {"type": "string", "enum": ["facilities", "electrical", "environment", "other", "NETWORK"]},
         "title": string, "description": string, "reporterId": string, "reporterName": string,
         "assigneeId": nullable(string), "assigneeName": nullable(string), "status": state,
         "version": {"type": "integer", "minimum": 1}, "createdAt": timestamp, "updatedAt": timestamp,
@@ -94,10 +92,10 @@ def contract():
     for action in ACTION_MODELS:
         operation("post", f"/work-orders/{{id}}/{action}", f"m3_{action.replace('-', '_')}",
                   ref("WorkOrder"), ref(f"Action_{action}"), parameters=[identifier])
-    return {"openapi": "3.1.0", "info": {"title": "M3 物业报修工单", "version": "1.0.0-proposed",
-            "description": "本任务实现基线；团队评审、真实 M1/D 集成和部署状态独立记录。见 m3-work-orders.md。"},
+    return {"openapi": "3.1.0", "info": {"title": "M3 物业报修工单", "version": "1.0.0",
+            "description": "工单身份由 D-01 校验；生命周期动作与通知、审计见 m3-work-orders.md。"},
             "paths": paths, "components": {"schemas": schemas, "securitySchemes": {
-                "userBearer": {"type": "http", "scheme": "bearer", "description": "用户身份由 D 适配器校验；开发令牌只在显式开发模式可用。"}}}}
+                "userBearer": {"type": "http", "scheme": "bearer", "description": "共享登录的用户 Bearer，由 D-01 校验。"}}}}
 
 
 if __name__ == "__main__":
