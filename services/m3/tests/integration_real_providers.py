@@ -160,16 +160,18 @@ def run():
                 for service in ("M1", "D", "M3")})
     for key in ("D_M1_TOKEN", "M1_M2_TOKEN", "M1_M3_TOKEN", "M1_CHECKIN_SECRET"):
         env[key] = secrets.token_hex(32)
-    env.update(APP_ENV="test", M1_USE_DEV_DEPENDENCIES="1", D_USE_DEV_IDENTITY="0",
+    env.update(APP_ENV="test",
                D_BASE_URL=f"http://127.0.0.1:{ports['d']}", M3_MODE="production",
                M3_DIRECTORY_MODE="http", M3_M1_MODE="http",
                M3_M1_BASE_URL=f"http://127.0.0.1:{ports['m1']}",
                M3_M1_TOKEN=env["M1_M3_TOKEN"], M3_WORKER_ENABLED="true",
                M3_WORKER_INTERVAL_SECONDS="0.1", M3_M1_TIMEOUT_SECONDS="1")
     processes, logs, reservations_to_cancel = {}, [], []
+    m1_sessions = {}
 
     def request(service, method, path, token="dev-student-cs", expected=200, **kwargs):
-        headers = {"Authorization": f"Bearer {token}", **kwargs.pop("headers", {})}
+        bearer = m1_sessions.get(token, token) if service == "m1" else token
+        headers = {"Authorization": f"Bearer {bearer}", **kwargs.pop("headers", {})}
         response = httpx.request(method, f"http://127.0.0.1:{ports[service]}{path}",
                                  headers=headers, timeout=10, trust_env=False, **kwargs)
         assert response.status_code == expected, (service, method, path, response.status_code, response.text)
@@ -238,6 +240,12 @@ def run():
                     time.sleep(0.05)
                 else:
                     raise RuntimeError(f"{service} health readiness timed out")
+
+            for alias, account in (("dev-student-cs", "stu-cs-01"), ("dev-student-ee", "stu-ee-01"),
+                                   ("dev-operator", "ops-admin")):
+                session = request("d", "POST", "/api/v1/auth/login", None,
+                                  json={"username": account, "password": env["D_DEMO_PASSWORD"]})
+                m1_sessions[alias] = session["accessToken"]
 
             context = request("m3", "GET", "/api/m3/v1/context")
             assert context["businessReady"] is True and context["directoryMode"] == "http"
@@ -344,7 +352,7 @@ def run():
             assert pending["sync"]["attempts"] >= 1
             print("PASS real M3 -> M1 -> D-02 HTTP/PostgreSQL: scoped rooms, whole-room repair block, acceptance hold, "
                   "two M3 sources, M2 and reservation preservation, stale-write tombstones, schema credentials and provider outage. "
-                  "D-01 uses an explicitly synthetic HTTP fixture; M1 identity/delivery remain explicit development substitutes.")
+                  "M3 retains its isolated directory fixture and M1 uses D-01 password sessions.")
     finally:
         # Release only reservations created by this scenario via the owning API.
         # No cross-service database cleanup is performed by this consumer test.

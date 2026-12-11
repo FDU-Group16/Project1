@@ -2,7 +2,7 @@
 
 This is a wire schema, not D business logic or a provider implementation.
 """
-from typing import Annotated
+from typing import Annotated, Literal
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 from services.platform import Problem
 
@@ -34,6 +34,7 @@ class Seat(WireModel):
     roomId: StableId
     number: str = Field(min_length=1,max_length=40)
     hasSocket: bool
+    socketType: Literal["NONE", "FIXED", "RAIL"] | None = None
     active: bool
     retired: bool
 
@@ -41,6 +42,10 @@ class Seat(WireModel):
     def retirement_state(self):
         if self.retired and self.active:
             raise ValueError('Retired seat cannot be active')
+        if self.socketType is None:
+            self.socketType = 'FIXED' if self.hasSocket else 'NONE'
+        elif self.hasSocket != (self.socketType != 'NONE'):
+            raise ValueError('Socket type and legacy boolean disagree')
         return self
 
 
@@ -53,6 +58,7 @@ class RoomWithSeats(WireModel):
     weekdays: list[Weekday] = Field(min_length=1,max_length=7)
     active: bool
     retired: bool
+    seatReservable: bool = True
     seats: list[Seat]
 
     @model_validator(mode='after')

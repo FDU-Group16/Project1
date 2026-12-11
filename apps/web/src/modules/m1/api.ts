@@ -1,5 +1,8 @@
 import { request, jsonBody } from '../../shared/api/client';
-export interface Seat { id: string; roomId: string; roomName: string; number: string; hasSocket: boolean; departmentId?: string | null }
+export type SocketFilter = 'ANY' | 'ANY_SOCKET' | 'FIXED' | 'RAIL';
+export type SocketType = 'FIXED' | 'RAIL' | 'NONE';
+export interface BookingSettings { maxReservationHours: number; bookingHorizonDays: number; maxUpcomingReservations: number }
+export interface Seat { id: string; roomId: string; roomName: string; number: string; hasSocket: boolean; socketType: SocketType; departmentId?: string | null }
 export interface Reservation { id: string; userId: string; roomId: string; roomName: string; seatId: string; seatNumber: string; startsAt: string; endsAt: string; status: 'RESERVED' | 'CHECKED_IN' | 'CANCELLED' | 'NO_SHOW' | 'COMPLETED'; createdAt: string; checkedInAt: string | null; dependencyMode?: string }
 export interface Breach { id: string; reservationId: string; reason: string; occurredAt: string; roomId: string; seatId: string }
 export interface Counts { reservations: number; checkedIn: number; cancelled: number; noShows: number; reservedHours: number }
@@ -9,9 +12,9 @@ export const statusLabel: Record<Reservation['status'], string> = { RESERVED: 'å
 export const formatTime = (value: string) => new Intl.DateTimeFormat('zh-CN', { timeZone: 'Asia/Shanghai', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(new Date(value));
 export const idempotencyKey = () => crypto.randomUUID();
 export const m1Api = {
-  seats: (startsAt: string, endsAt: string, hasSocket: boolean) => request<{ items: Seat[] }>('m1', `/api/v1/seats?${new URLSearchParams({ startsAt, endsAt, ...(hasSocket ? { hasSocket: 'true' } : {}) })}`),
-  settings: () => request<{ maxReservationHours: number }>('m1', '/api/v1/settings'),
-  updateSettings: (maxReservationHours: number) => request<{ maxReservationHours: number }>('m1', '/api/v1/settings', { method: 'PUT', body: jsonBody({ maxReservationHours }) }),
+  seats: (startsAt: string, endsAt: string, socket: SocketFilter) => request<{ items: Seat[] }>('m1', `/api/v1/seats?${new URLSearchParams({ startsAt, endsAt, socket })}`),
+  settings: () => request<BookingSettings>('m1', '/api/v1/settings'),
+  updateSettings: (settings: BookingSettings) => request<BookingSettings>('m1', '/api/v1/settings', { method: 'PUT', body: jsonBody(settings) }),
   reserve: (value: { seatId: string; roomId: string; startsAt: string; endsAt: string }, key: string) => request<Reservation>('m1', '/api/v1/reservations', { method: 'POST', headers: { 'Idempotency-Key': key }, body: jsonBody(value) }),
   reservations: (scope: string, offset = 0) => request<{ items: Reservation[]; total: number }>('m1', `/api/v1/reservations?${new URLSearchParams({ scope, offset: String(offset), limit: '10' })}`),
   reservation: (id: string) => request<Reservation>('m1', `/api/v1/reservations/${encodeURIComponent(id)}`),

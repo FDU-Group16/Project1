@@ -12,6 +12,7 @@ from unittest.mock import patch
 from fastapi.testclient import TestClient
 from services.m1 import core,dependencies,scheduler,checkin
 from services.m1.main import app
+from services.m1.tests.provider_fixture import request_d
 from services.platform import Problem,utc_text
 
 BASE=datetime(2026,10,22,0,tzinfo=timezone.utc)
@@ -27,7 +28,7 @@ class M1Behavior(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.env=patch.dict(os.environ,{'M1_DATABASE_URL':os.environ['TEST_M1_DATABASE_URL'],
-            'APP_ENV':'test','M1_USE_DEV_DEPENDENCIES':'1','M1_CHECKIN_SECRET':'test-only-secret-value-with-more-than-32-characters',
+            'APP_ENV':'test','D_NOTIFICATION_TOKEN':'test','D_AUDIT_TOKEN':'test','M1_CHECKIN_SECRET':'test-only-secret-value-with-more-than-32-characters',
             'M1_M2_TOKEN':'test-m2','M1_M3_TOKEN':'test-m3'})
         cls.env.start()
         core.migrate()
@@ -40,13 +41,14 @@ class M1Behavior(unittest.TestCase):
 
     def setUp(self):
         with core.DB.connection() as conn:
-            conn.execute('TRUNCATE breaches,outbox,provenance,room_blocks,reservations')
-            conn.execute('UPDATE settings SET max_reservation_hours=4')
+            conn.execute('TRUNCATE breaches,outbox,provenance,room_blocks,reservation_checkin_attempts,reservations')
+            conn.execute('UPDATE settings SET max_reservation_hours=4, booking_horizon_days=7, max_upcoming_reservations=3')
         self.rooms=copy.deepcopy(ROOMS)
         self.clock=BASE
         self.patches=[patch.object(core,'now',lambda:self.clock),
             patch.object(dependencies,'rooms',lambda:self.rooms),
-            patch.object(dependencies,'room',self.get_room)]
+            patch.object(dependencies,'room',self.get_room),
+            patch.object(dependencies,'request_d',request_d)]
         for item in self.patches:
             item.start()
             self.addCleanup(item.stop)
@@ -93,6 +95,60 @@ class M1Behavior(unittest.TestCase):
         self.assertEqual([i['id'] for i in self.search().json()['items']],['public-s2'])
         self.assertEqual(self.search(startsAt=utc_text(BASE+timedelta(hours=15)),endsAt=utc_text(BASE+timedelta(hours=16))).json()['items'],[])
 
+    def test_M1_02_AC2_socket_contract_and_legacy_filter(self):
+        self.rooms[0]['seats'][0]['socketType'] = 'FIXED'
+        self.rooms[0]['seats'][1].update(socketType='RAIL', hasSocket=True)
+        self.rooms[1]['seats'][0]['socketType'] = 'FIXED'
+        self.rooms[1]['seats'][1]['socketType'] = 'NONE'
+        visible = lambda **filters: {item['id'] for item in self.search(**filters).json()['items']}
+        self.assertEqual(visible(socket='RAIL'), {'public-s2'})
+        self.assertEqual(visible(socket='FIXED'), {'public-s1', 'cs-s1'})
+        self.assertEqual(visible(socket='ANY_SOCKET'), visible(hasSocket='true'))
+        self.assertEqual(visible(socket='ANY'), {'public-s1', 'public-s2', 'cs-s1', 'cs-s2'})
+
+    def test_M1_03_AC5_upcoming_quota_and_cancel(self):
+        bookings = [self.book(key=str(hour), start=hour, end=hour + 1) for hour in (2, 3, 4)]
+        for booking in bookings:
+            self.assertEqual(booking.status_code, 200, booking.text)
+        self.assertEqual(self.book(key='4', start=4, end=5).json()['id'], bookings[2].json()['id'])
+        rejected = self.book(key='fourth', start=5, end=6)
+        self.assertEqual(rejected.status_code, 409, rejected.text)
+        self.assertEqual(rejected.json()['code'], 'RESERVATION_QUOTA_EXCEEDED')
+        reservation_id = bookings[0].json()['id']
+        self.assertEqual(self.client.post(f'/api/v1/reservations/{reservation_id}/cancel', headers=self.headers()).status_code, 200)
+        self.assertEqual(self.book(key='fourth', start=5, end=6).status_code, 200)
+
+    def test_M1_12_settings_permissions_limits_and_horizon(self):
+        path = '/api/v1/settings'
+        settings = {'maxReservationHours': 8, 'bookingHorizonDays': 1, 'maxUpcomingReservations': 1}
+        self.assertEqual(self.client.put(path, json=settings, headers=self.headers('dev-room-admin')).status_code, 403)
+        admin = self.headers('dev-config-admin')
+        for key, value in [('maxReservationHours', 9), ('bookingHorizonDays', 0), ('maxUpcomingReservations', 11)]:
+            result = self.client.put(path, json={key: value}, headers=admin)
+            self.assertEqual(result.status_code, 422)
+            self.assertEqual(result.json()['code'], 'SETTING_OUT_OF_RANGE')
+        self.assertEqual(self.client.put(path, json=settings, headers=admin).json(), settings)
+        self.assertEqual(self.client.get(path, headers=self.headers()).json(), settings)
+        self.assertEqual(self.book(key='too-far', start=26, end=27).status_code, 422)
+        self.assertEqual(self.book().status_code, 200)
+        self.assertEqual(self.book(key='second', start=3, end=4).json()['code'], 'RESERVATION_QUOTA_EXCEEDED')
+
+    def test_M1_08_AC4_checkin_lock_and_expiry(self):
+        booking = self.book().json()
+        path = f"/api/v1/reservations/{booking['id']}/check-in"
+        self.clock = BASE + timedelta(hours=2)
+        for _ in range(5):
+            wrong = self.client.post(path, json={'code': 'WRONG'}, headers=self.headers())
+            self.assertEqual(wrong.status_code, 422, wrong.text)
+        code = checkin.daily_code('public', self.clock)
+        next_attempt = self.client.post(path, json={'code': code}, headers=self.headers())
+        self.assertEqual(next_attempt.status_code, 429, next_attempt.text)
+        self.assertEqual(next_attempt.json()['code'], 'CHECKIN_LOCKED')
+        self.clock += timedelta(minutes=10)
+        result = self.client.post(path, json={'code': code}, headers=self.headers())
+        self.assertEqual(result.status_code, 200, result.text)
+        self.assertEqual(result.json()['status'], 'CHECKED_IN')
+
     def test_m103_duration_whole_hour_window_and_utc_validation(self):
         for start,end in [(2,7),(2,2),(2,2.5),(-1,1),(167,169)]:
             self.assertEqual(self.book(start=start,end=end).status_code,422)
@@ -103,7 +159,7 @@ class M1Behavior(unittest.TestCase):
 
     def test_m103_settings_and_idempotency(self):
         self.assertEqual(self.client.put('/api/v1/settings',json={'maxReservationHours':6},headers=self.headers()).status_code,403)
-        self.assertEqual(self.client.put('/api/v1/settings',json={'maxReservationHours':6},headers=self.headers('dev-room-admin')).status_code,200)
+        self.assertEqual(self.client.put('/api/v1/settings',json={'maxReservationHours':6},headers=self.headers('dev-config-admin')).status_code,200)
         first=self.book(end=7)
         self.assertEqual(first.status_code,200,first.text)
         self.assertEqual(self.book(end=7).json()['id'],first.json()['id'])
@@ -186,7 +242,7 @@ class M1Behavior(unittest.TestCase):
         self.assertEqual(scheduler.process_due(),1)
         with core.DB.connection() as conn:
             events=conn.execute("SELECT payload FROM outbox WHERE kind='notification'").fetchall()
-        self.assertEqual([r['payload']['kind'] for r in events],['NO_SHOW'])
+        self.assertEqual([r['payload']['category'] for r in events],['M1_NO_SHOW'])
 
     def test_m105_expired_reservation_does_not_block_without_scheduler(self):
         self.book(end=5)
@@ -194,22 +250,22 @@ class M1Behavior(unittest.TestCase):
         self.assertEqual(self.book(key='new',user='dev-student-ee',start=3,end=4).status_code,200)
         self.assertIn('public-s1',[item['id'] for item in self.search(startsAt=utc_text(BASE+timedelta(hours=4)),endsAt=utc_text(BASE+timedelta(hours=5))).json()['items']])
 
-    def test_m105_outbox_retry_and_simulated_not_delivered(self):
+    def test_m105_outbox_retry_and_acknowledged_not_delivered(self):
         self.book()
-        with patch.dict(os.environ,{'M1_DEV_DELIVERY_FAIL':'1'}):
+        with patch.object(dependencies,'request_d',side_effect=Problem(503,'DEPENDENCY_UNAVAILABLE','Unavailable')):
             self.assertGreater(scheduler.flush_outbox()['failed'],0)
         with core.DB.connection() as conn:
             self.assertTrue(all(r['state']=='PENDING' for r in conn.execute('SELECT state FROM outbox').fetchall()))
         self.clock+=timedelta(seconds=10)
-        self.assertGreater(scheduler.flush_outbox()['simulated'],0)
+        self.assertGreater(scheduler.flush_outbox()['accepted'],0)
         with core.DB.connection() as conn:
-            self.assertTrue(all(r['state']=='SIMULATED' for r in conn.execute('SELECT state FROM outbox').fetchall()))
+            self.assertTrue(all(r['state']=='ACCEPTED' for r in conn.execute('SELECT state FROM outbox').fetchall()))
 
     def test_m105_failed_reminder_is_suppressed_after_cancellation(self):
         reservation=self.book().json()
         self.clock=BASE+timedelta(hours=1,minutes=45)
         scheduler.process_due()
-        with patch.dict(os.environ,{'M1_DEV_DELIVERY_FAIL':'1'}):
+        with patch.object(dependencies,'request_d',side_effect=Problem(503,'DEPENDENCY_UNAVAILABLE','Unavailable')):
             scheduler.flush_outbox()
         self.client.post('/api/v1/reservations/'+reservation['id']+'/cancel',headers=self.headers())
         self.clock+=timedelta(seconds=10)
@@ -221,31 +277,31 @@ class M1Behavior(unittest.TestCase):
         self.assertEqual(notification['state'],'SUPPRESSED')
         self.assertIsNotNone(notification['suppressed_at'])
         self.assertIsNone(notification['delivered_at'])
-        self.assertTrue(all(row['state']=='SIMULATED' for row in audits))
+        self.assertTrue(all(row['state']=='ACCEPTED' for row in audits))
 
     def test_m105_failed_reminders_expire_but_no_show_still_delivers(self):
         self.book()
         self.clock=BASE+timedelta(hours=1,minutes=45)
         scheduler.process_due()
-        with patch.dict(os.environ,{'M1_DEV_DELIVERY_FAIL':'1'}):
+        with patch.object(dependencies,'request_d',side_effect=Problem(503,'DEPENDENCY_UNAVAILABLE','Unavailable')):
             scheduler.flush_outbox()
         self.clock=BASE+timedelta(hours=2,minutes=10)
         scheduler.process_due()
-        with patch.dict(os.environ,{'M1_DEV_DELIVERY_FAIL':'1'}):
+        with patch.object(dependencies,'request_d',side_effect=Problem(503,'DEPENDENCY_UNAVAILABLE','Unavailable')):
             self.assertEqual(scheduler.flush_outbox()['suppressed'],1)
         self.clock=BASE+timedelta(hours=2,minutes=15)
         scheduler.process_due()
         self.assertEqual(scheduler.flush_outbox()['suppressed'],1)
         with core.DB.connection() as conn:
             events=conn.execute("SELECT payload,state FROM outbox WHERE kind='notification'").fetchall()
-        self.assertEqual({row['payload']['kind']:row['state'] for row in events},
-            {'BEFORE_START':'SUPPRESSED','CHECKIN_REMINDER':'SUPPRESSED','NO_SHOW':'SIMULATED'})
+        self.assertEqual({row['payload']['category']:row['state'] for row in events},
+            {'M1_REMINDER_BEFORE_START':'SUPPRESSED','M1_REMINDER_CHECKIN':'SUPPRESSED','M1_NO_SHOW':'ACCEPTED'})
 
     def test_m105_failed_reminder_suppressed_after_checkin(self):
         reservation=self.book().json()
         self.clock=BASE+timedelta(hours=2,minutes=10)
         scheduler.process_due()
-        with patch.dict(os.environ,{'M1_DEV_DELIVERY_FAIL':'1'}):
+        with patch.object(dependencies,'request_d',side_effect=Problem(503,'DEPENDENCY_UNAVAILABLE','Unavailable')):
             scheduler.flush_outbox()
         result=self.client.post('/api/v1/reservations/'+reservation['id']+'/check-in',
             json={'code':checkin.daily_code('public',self.clock)},headers=self.headers())
@@ -308,13 +364,11 @@ class M1Behavior(unittest.TestCase):
         self.assertEqual(self.block(roomId='missing').status_code,404)
 
     def test_real_identity_fails_closed_and_validates_shape(self):
-        with patch.dict(os.environ,{'M1_USE_DEV_DEPENDENCIES':'0'}):
-            with patch.object(dependencies,'request_d',side_effect=Problem(503,'DEPENDENCY_UNAVAILABLE','Unavailable')):
-                self.assertEqual(self.search().status_code,503)
-            with patch.object(dependencies,'request_d',return_value={'id':'student','permissions':['seat:reserve']}):
-                self.assertEqual(self.search().status_code,503)
-        with patch.dict(os.environ,{'APP_ENV':'production'}):
+        with patch.object(dependencies,'request_d',side_effect=Problem(503,'DEPENDENCY_UNAVAILABLE','Unavailable')):
             self.assertEqual(self.search().status_code,503)
+        with patch.object(dependencies,'request_d',return_value={'id':'student','permissions':['seat:reserve']}):
+            self.assertEqual(self.search().status_code,503)
+        self.assertEqual(self.client.get('/api/v1/settings',headers=self.headers('unknown')).status_code,401)
 
     def test_outbox_receipt_timestamp_is_not_delivery_timestamp(self):
         self.book()
@@ -325,7 +379,7 @@ class M1Behavior(unittest.TestCase):
         self.assertTrue(all(r['state']=='ACCEPTED' and r['acknowledged_at'] is not None and r['delivered_at'] is None for r in rows))
 
     def test_real_delivery_accepted_is_not_delivery(self):
-        with patch.dict(os.environ,{'M1_USE_DEV_DEPENDENCIES':'0','D_NOTIFICATION_TOKEN':'test'}):
+        with patch.dict(os.environ,{'D_NOTIFICATION_TOKEN':'test'}):
             with patch.object(dependencies,'request_d',return_value={'eventId':'event','status':'accepted'}):
                 self.assertEqual(dependencies.deliver('notification',{'eventId':'event'}),'ACCEPTED')
 

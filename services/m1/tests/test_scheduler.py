@@ -12,7 +12,8 @@ from uuid import uuid4
 
 from fastapi.testclient import TestClient
 from psycopg.types.json import Jsonb
-from services.m1 import core, monitoring
+from services.m1 import core, dependencies, monitoring
+from services.m1.tests.provider_fixture import request_d
 from services.m1.main import app
 from services.platform import Problem
 
@@ -23,12 +24,15 @@ ROOT=Path(__file__).resolve().parents[3]
 class SchedulerBehavior(unittest.TestCase):
     def setUp(self):
         self.env=patch.dict(os.environ,{'M1_DATABASE_URL':os.environ['TEST_M1_DATABASE_URL'],
-            'APP_ENV':'test','M1_USE_DEV_DEPENDENCIES':'1'})
+            'APP_ENV':'test'})
         self.env.start()
         self.addCleanup(self.env.stop)
+        provider = patch.object(dependencies, 'request_d', request_d)
+        provider.start()
+        self.addCleanup(provider.stop)
         core.migrate()
         with core.DB.connection() as conn:
-            conn.execute('TRUNCATE breaches,outbox,provenance,room_blocks,reservations,scheduler_workers')
+            conn.execute('TRUNCATE breaches,outbox,provenance,room_blocks,reservation_checkin_attempts,reservations,scheduler_workers')
         self.children=[]
         self.addCleanup(self.stop_children)
 
@@ -49,7 +53,7 @@ class SchedulerBehavior(unittest.TestCase):
         self.fail('Scheduler condition did not become true before deadline')
 
     def start_worker(self,instance='test-worker',**extra):
-        env={**os.environ,'M1_USE_DEV_DEPENDENCIES':'0','D_NOTIFICATION_TOKEN':'','D_AUDIT_TOKEN':'',
+        env={**os.environ,'D_NOTIFICATION_TOKEN':'','D_AUDIT_TOKEN':'',
              'M1_SCHEDULER_ID':instance,'M1_SCHEDULER_STALE_SECONDS':'1',**extra}
         child=subprocess.Popen([sys.executable,'-m','services.m1.scheduler','--interval','0.05','--failure-limit','2'],
             cwd=ROOT,env=env,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True)
@@ -83,6 +87,9 @@ class SchedulerBehavior(unittest.TestCase):
         with self.assertRaises(Problem) as replaced:
             monitoring.update('one',run,'OK')
         self.assertEqual(replaced.exception.code,'SCHEDULER_INSTANCE_REPLACED')
+        provider = patch.object(dependencies, 'request_d', request_d)
+        provider.start()
+        self.addCleanup(provider.stop)
         core.migrate()  # Replaying migrations retains the operational record.
         self.assertEqual(len(monitoring.snapshot()['workers']),1)
 

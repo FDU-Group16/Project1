@@ -18,23 +18,46 @@ class Booking(BaseModel):
 
 
 class Settings(BaseModel):
-    model_config = ConfigDict(extra='forbid')
-    maxReservationHours: int = Field(ge=1,le=24,strict=True)
+    model_config = ConfigDict(extra='forbid', strict=True)
+    maxReservationHours: int | None = None
+    bookingHorizonDays: int | None = None
+    maxUpcomingReservations: int | None = None
+
+
+SETTINGS_LIMITS = {"maxReservationHours": 8, "bookingHorizonDays": 14, "maxUpcomingReservations": 10}
 
 
 @router.get('/settings')
 def settings(user=Depends(dependencies.identity)):
     with core.DB.connection() as conn:
-        return {'maxReservationHours':core.maximum(conn)}
+        return core.booking_settings(conn)
 
 
 @router.put('/settings')
-def update_settings(body: Settings,user=Depends(dependencies.identity)):
-    dependencies.require(user,'room:manage')
+def update_settings(body: Settings, user=Depends(dependencies.identity)):
+    dependencies.require(user, 'config:manage')
+    updates = body.model_dump(exclude_unset=True)
+    if not updates:
+        raise Problem(422, 'SETTING_OUT_OF_RANGE', '请提供至少一项预约参数')
+    for field, value in updates.items():
+        maximum = SETTINGS_LIMITS[field]
+        if value is None or not 1 <= value <= maximum:
+            raise Problem(422, 'SETTING_OUT_OF_RANGE', f'{field} 的允许范围为 1–{maximum}')
     with core.DB.connection() as conn:
-        conn.execute('UPDATE settings SET max_reservation_hours=%s WHERE id=true',(body.maxReservationHours,))
-        core.record(conn,'M1','settings','*','SETTINGS_UPDATED',{'maxReservationHours':body.maxReservationHours,'actorId':user['id']},core.now())
-    return body.model_dump()
+        previous = core.booking_settings(conn, lock=True)
+        current = {**previous, **updates}
+        conn.execute(
+            """UPDATE settings SET max_reservation_hours=%(maxReservationHours)s,
+               booking_horizon_days=%(bookingHorizonDays)s,
+               max_upcoming_reservations=%(maxUpcomingReservations)s WHERE id=true""",
+            current,
+        )
+        diff = {field: {'old': previous[field], 'new': value} for field, value in updates.items()
+                if previous[field] != value}
+        if diff:
+            core.record(conn, 'M1', 'settings', '*', 'SETTINGS_UPDATED',
+                        {'changes': diff, 'actorId': user['id']}, core.now())
+        return current
 
 
 def create_booking(body, user, key):
@@ -53,9 +76,20 @@ def create_booking(body, user, key):
             return core.reservation_json(previous,at)
         room = dependencies.room(body.roomId)
         at = core.now()
-        start,end = core.interval(body.startsAt,body.endsAt,core.maximum(conn),future=True,whole_hour=True,at=at)
+        settings = core.booking_settings(conn)
+        start, end = core.interval(
+            body.startsAt, body.endsAt, settings['maxReservationHours'],
+            future=True, whole_hour=True, at=at, horizon=settings['bookingHorizonDays'],
+        )
         seat = core.validate_room(room,user,start,end,body.seatId)
         core.ensure_no_conflict(conn,body.roomId,body.seatId,user['id'],start,end,at)
+        upcoming = conn.execute(
+            "SELECT count(*) AS total FROM reservations WHERE user_id=%s AND status='RESERVED' AND starts_at>%s",
+            (user['id'], at),
+        ).fetchone()['total']
+        limit = settings['maxUpcomingReservations']
+        if upcoming >= limit:
+            raise Problem(409, 'RESERVATION_QUOTA_EXCEEDED', f'您已有 {limit} 个未开始的预约，请先使用或取消')
         booking_id = str(uuid4())
         row = conn.execute('''INSERT INTO reservations(id,user_id,room_id,room_name,seat_id,seat_number,starts_at,ends_at,status,created_at,idempotency_key,request_payload)
             VALUES (%s,%s,%s,%s,%s,%s,%s,%s,'RESERVED',%s,%s,%s) RETURNING *''',

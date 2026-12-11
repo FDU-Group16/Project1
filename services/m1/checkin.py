@@ -50,12 +50,35 @@ def check_in(reservation_id: str,body: CheckIn,user=Depends(dependencies.identit
         row = core.owned(conn,reservation_id,user,True)
         if not row['starts_at']<=at<row['starts_at']+timedelta(minutes=15):
             raise Problem(409,'CHECKIN_WINDOW_CLOSED','Check-in is allowed from start until 15 minutes after start.')
-        if not hmac.compare_digest(daily_code(row['room_id'],at).encode(),body.code.strip().upper().encode()):
-            raise Problem(422,'INVALID_CHECKIN_CODE','Room code is invalid or expired.')
-        if row['status']=='CHECKED_IN':
-            return core.reservation_json(row,at)
-        if row['status']!='RESERVED':
-            raise Problem(409,'RESERVATION_NOT_ACTIVE','Reservation cannot be checked in.')
-        row = conn.execute("UPDATE reservations SET status='CHECKED_IN',checked_in_at=%s WHERE id=%s RETURNING *",(at,reservation_id)).fetchone()
-        core.record(conn,'M1',reservation_id,row['room_id'],'CHECKED_IN',{'actorId':user['id'],'seatId':row['seat_id']},at)
-        return core.reservation_json(row,at)
+        if row['status'] == 'CHECKED_IN':
+            return core.reservation_json(row, at)
+        if row['status'] != 'RESERVED':
+            raise Problem(409, 'RESERVATION_NOT_ACTIVE', 'Reservation cannot be checked in.')
+        attempts = conn.execute(
+            'SELECT failed_at, locked_until FROM reservation_checkin_attempts WHERE reservation_id=%s',
+            (reservation_id,),
+        ).fetchone()
+        if attempts and attempts['locked_until'] and at < attempts['locked_until']:
+            raise Problem(429, 'CHECKIN_LOCKED', '签到暂时锁定，请稍后重试')
+        supplied = ''.join(body.code.split()).replace('-', '').upper()
+        if hmac.compare_digest(daily_code(row['room_id'], at).encode(), supplied.encode()):
+            row = conn.execute(
+                "UPDATE reservations SET status='CHECKED_IN',checked_in_at=%s WHERE id=%s RETURNING *",
+                (at, reservation_id),
+            ).fetchone()
+            conn.execute('DELETE FROM reservation_checkin_attempts WHERE reservation_id=%s', (reservation_id,))
+            core.record(conn, 'M1', reservation_id, row['room_id'], 'CHECKED_IN',
+                        {'actorId': user['id'], 'seatId': row['seat_id']}, at)
+            return core.reservation_json(row, at)
+        cutoff = at - timedelta(minutes=10)
+        recent = [failure for failure in (attempts['failed_at'] if attempts else []) if failure > cutoff]
+        recent.append(at)
+        locked_until = at + timedelta(minutes=10) if len(recent) >= 5 else None
+        conn.execute(
+            """INSERT INTO reservation_checkin_attempts(reservation_id, failed_at, locked_until)
+               VALUES (%s, %s, %s) ON CONFLICT (reservation_id) DO UPDATE
+               SET failed_at=excluded.failed_at, locked_until=excluded.locked_until""",
+            (reservation_id, recent, locked_until),
+        )
+    # Commit the failure before reporting the invalid code to the caller.
+    raise Problem(422, 'CHECKIN_CODE_INVALID', '签到码错误或已过期')

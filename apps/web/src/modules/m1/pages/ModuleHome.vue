@@ -22,7 +22,7 @@ const resultKey = computed(() => JSON.stringify(filters.value));
 const previewTo = computed(() => `/m1/preview?${new URLSearchParams(filtersToQuery(filters.value)).toString()}`);
 watch(() => route.fullPath, () => { attempted.value = false; });
 
-function updateFilter(key: keyof SearchFilters, value: string | boolean) {
+function updateFilter(key: keyof SearchFilters, value: string) {
   const updated = { ...filters.value, [key]: value } as SearchFilters;
   void router.replace({ query: { ...filtersToQuery(updated), searched: '0' } });
 }
@@ -50,7 +50,7 @@ async function search() {
         <div class="m1-field"><label for="m1-end">结束时间</label><select id="m1-end" :value="filters.end" :aria-invalid="Boolean(errors.time)" :aria-describedby="errors.time ? 'm1-time-error' : undefined" @change="updateFilter('end', ($event.target as HTMLSelectElement).value)"><option v-if="!endHours.includes(filters.end)" :value="filters.end" disabled>请选择</option><option v-for="hour in endHours" :key="hour" :value="hour">{{ hourLabel(hour) }}</option></select></div>
       </div>
       <p v-if="errors.time" id="m1-time-error" class="m1-error" role="alert">{{ errors.time }}</p>
-      <div class="m1-filter-bottom"><label class="m1-checkbox"><input type="checkbox" :checked="filters.socket" @change="updateFilter('socket', ($event.target as HTMLInputElement).checked)" /><AppIcon name="plug" :size="15" />仅看带插座的座位</label><button type="submit" class="ui-button ui-button--primary"><AppIcon name="search" :size="17" />{{ preview ? '筛选示例' : '查询座位' }}</button></div>
+      <div class="m1-filter-bottom"><label class="m1-checkbox"><input type="checkbox" :checked="filters.socket === 'ANY_SOCKET'" @change="updateFilter('socket', ($event.target as HTMLInputElement).checked ? 'ANY_SOCKET' : 'ANY')" /><AppIcon name="plug" :size="15" />仅看带插座的座位</label><button type="submit" class="ui-button ui-button--primary"><AppIcon name="search" :size="17" />{{ preview ? '筛选示例' : '查询座位' }}</button></div>
     </form>
     <p class="m1-rules"><AppIcon name="info" :size="14" />按整点小时选择 · 单次最多 4 小时 · 北京时间</p>
     <template v-if="preview"><ExampleRooms v-if="hasResults" :key="resultKey" :filters="filters" /><section v-else class="m1-pending ui-panel" aria-live="polite"><AppIcon name="search" :size="27" /><h2>{{ valid ? '按新的条件查看示例' : '请先调整查询条件' }}</h2><p>{{ valid ? '筛选条件已更新，请点击“筛选示例”重新查看。' : '修正上方提示后，即可继续浏览房间示例。' }}</p></section></template>

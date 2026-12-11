@@ -23,7 +23,7 @@ const sidebar = computed(() => {
     { label: '我的预约', to: `${base}/reservations`, icon: 'calendar' },
     ...(!preview.value ? [{ label: '失约记录', to: '/m1/breaches', icon: 'clock' }] : []),
     ...(!preview.value && (hasPermission('operations:read') || hasPermission('room:manage')) ? [{ label: '使用统计', to: '/m1/operations', icon: 'grid' }] : []),
-    ...(!preview.value && hasPermission('room:manage') ? [{ label: '预约设置', to: '/m1/settings', icon: 'shield' }] : []),
+    ...(!preview.value && hasPermission('config:manage') ? [{ label: '预约设置', to: '/m1/settings', icon: 'shield' }] : []),
   ];
 });
 </script>

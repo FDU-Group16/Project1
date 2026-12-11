@@ -1,5 +1,4 @@
 """M1 persistence and shared invariants; no provider database access."""
-import os
 import re
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -8,7 +7,7 @@ from zoneinfo import ZoneInfo
 
 from psycopg.types.json import Jsonb
 from services.platform import Database, Problem, utcnow, utc_text
-from services.m1 import dependencies
+from services.m1 import dependencies, events
 
 DB = Database('m1')
 LOCAL_TZ = ZoneInfo('Asia/Shanghai')
@@ -33,7 +32,7 @@ def parse_utc(value):
     return parsed.astimezone(timezone.utc)
 
 
-def interval(starts, ends, maximum=366*24, future=False, whole_hour=False, at=None):
+def interval(starts, ends, maximum=366*24, future=False, whole_hour=False, at=None, horizon=7):
     start, end = parse_utc(starts), parse_utc(ends)
     at = at or now()
     if end <= start or end-start > timedelta(hours=maximum):
@@ -41,7 +40,6 @@ def interval(starts, ends, maximum=366*24, future=False, whole_hour=False, at=No
     if whole_hour and any((value.minute or value.second or value.microsecond) for value in (start,end)):
         raise Problem(422, 'WHOLE_HOUR_REQUIRED', 'Reservation boundaries must be whole hours.')
     if future:
-        horizon = int(os.getenv('M1_BOOKING_HORIZON_DAYS', '7'))
         if start <= at or end > at + timedelta(days=horizon):
             raise Problem(422, 'OUTSIDE_BOOKING_WINDOW', 'Reservation must start in the future and end within the booking horizon.')
     return start,end
@@ -56,13 +54,13 @@ def lock(conn, *keys):
 def authorized_room(room, user):
     if 'departmentId' not in room:
         raise Problem(503,'INVALID_MASTER_DATA','Room department scope is missing.')
-    return room['departmentId'] is None or room['departmentId'] == user.get('departmentId')
+    return room['departmentId'] is None or room['departmentId'].casefold() == (user.get('departmentId') or '').casefold()
 
 
 def validate_room(room, user, start, end, seat_id=None):
     if not authorized_room(room,user):
         raise Problem(403, 'ROOM_FORBIDDEN', 'This room is not open to your department.')
-    if not room['active'] or room['retired']:
+    if not room['active'] or room['retired'] or not room.get('seatReservable', True):
         raise Problem(409, 'ROOM_UNAVAILABLE', 'Room is unavailable.')
     local_start,local_end = start.astimezone(LOCAL_TZ),end.astimezone(LOCAL_TZ)
     day_start = local_start.replace(hour=0,minute=0,second=0,microsecond=0)
@@ -79,8 +77,13 @@ def validate_room(room, user, start, end, seat_id=None):
         return seat
 
 
-def maximum(conn):
-    return conn.execute('SELECT max_reservation_hours FROM settings WHERE id=true').fetchone()['max_reservation_hours']
+def booking_settings(conn, *, lock=False):
+    return conn.execute(
+        """SELECT max_reservation_hours AS "maxReservationHours",
+                  booking_horizon_days AS "bookingHorizonDays",
+                  max_upcoming_reservations AS "maxUpcomingReservations"
+           FROM settings WHERE id=true""" + (" FOR UPDATE" if lock else "")
+    ).fetchone()
 
 
 def reservation_json(row, at=None):
@@ -109,8 +112,8 @@ def record(conn, source, source_id, room_id, action, detail, at):
     event_id = str(uuid4())
     conn.execute('INSERT INTO provenance(id,source_system,source_id,room_id,action,created_at,detail) VALUES (%s,%s,%s,%s,%s,%s,%s)',
                  (event_id,source,source_id,room_id,action,at,Jsonb(detail)))
-    enqueue(conn, 'audit:'+event_id, 'audit', {'sourceSystem':source,'sourceId':source_id,'roomId':room_id,
-        'action':action,'actorId':detail.get('actorId',source.lower()+'-service'),'result':'success','occurredAt':utc_text(at),'detail':detail}, at)
+    key = 'audit:' + event_id
+    enqueue(conn, key, 'audit', events.audit(key, source, source_id, room_id, action, detail, utc_text(at)), at)
 
 
 def ensure_no_conflict(conn, room_id, seat_id, user_id, start, end, at):

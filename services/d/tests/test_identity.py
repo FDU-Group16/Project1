@@ -8,7 +8,7 @@ from threading import Thread
 import unittest
 from unittest.mock import patch
 
-from services.d.dependencies import current_identity, identity_mode
+from services.d.dependencies import current_identity
 from services.platform import Problem
 
 
@@ -27,7 +27,7 @@ def provider(status, payload):
     thread = Thread(target=server.serve_forever, daemon=True)
     thread.start()
     try:
-        with patch.dict(os.environ, {"D_USE_DEV_IDENTITY": "0", "D_IDENTITY_URL": f"http://127.0.0.1:{server.server_port}"}):
+        with patch.dict(os.environ, {"D_IDENTITY_URL": f"http://127.0.0.1:{server.server_port}"}):
             yield server
     finally:
         server.shutdown()
@@ -53,20 +53,8 @@ class IdentityAdapterTests(unittest.TestCase):
                     current_identity("Bearer dev-room-admin")
                 self.assertEqual(result.exception.status, expected)
 
-    def test_explicit_substitute_and_production_rejection(self):
-        with patch.dict(os.environ, {"APP_ENV": "production", "D_USE_DEV_IDENTITY": "1"}):
-            with self.assertRaises(Problem) as result:
-                identity_mode()
-            self.assertEqual(result.exception.status, 503)
-        with patch.dict(os.environ, {"APP_ENV": "test", "D_USE_DEV_IDENTITY": "1"}):
-            self.assertEqual(identity_mode(), "development-substitute")
-            self.assertIn("room:manage", current_identity("Bearer dev-room-admin").permissions)
-            with self.assertRaises(Problem) as result:
-                current_identity("Bearer unknown")
-            self.assertEqual(result.exception.status, 401)
-
     def test_missing_real_provider_is_unavailable(self):
-        with patch.dict(os.environ, {"D_USE_DEV_IDENTITY": "0", "D_IDENTITY_URL": ""}):
+        with patch.dict(os.environ, {"D_IDENTITY_URL": ""}):
             with self.assertRaises(Problem) as result:
                 current_identity("Bearer dev-room-admin")
             self.assertEqual(result.exception.status, 503)

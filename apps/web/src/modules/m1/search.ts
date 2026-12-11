@@ -1,10 +1,11 @@
 import type { LocationQuery } from 'vue-router';
+import type { SocketFilter } from './api';
 
 export interface SearchFilters {
   date: string;
   start: string;
   end: string;
-  socket: boolean;
+  socket: SocketFilter;
 }
 
 export const startHours = Array.from({ length: 24 }, (_, index) => String(index));
@@ -21,16 +22,17 @@ export function beijingDate(now = new Date()): string {
 
 export function filtersFromQuery(query: LocationQuery): SearchFilters {
   const stringValue = (key: string, fallback: string) => typeof query[key] === 'string' ? query[key] : fallback;
+  const socket = query.socket;
   return {
     date: stringValue('date', beijingDate()),
     start: stringValue('start', '18'),
     end: stringValue('end', '20'),
-    socket: query.socket === '1',
+    socket: socket === 'FIXED' || socket === 'RAIL' ? socket : socket === '1' || socket === 'ANY_SOCKET' ? 'ANY_SOCKET' : 'ANY',
   };
 }
 
 export function filtersToQuery(filters: SearchFilters) {
-  return { date: filters.date, start: filters.start, end: filters.end, socket: filters.socket ? '1' : '0' };
+  return { date: filters.date, start: filters.start, end: filters.end, socket: filters.socket };
 }
 
 export function validateFilters(filters: SearchFilters, maxHours = 4): { date?: string; time?: string } {
