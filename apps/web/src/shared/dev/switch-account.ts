@@ -1,56 +1,20 @@
-import { ref, watch } from 'vue';
-import { router } from '../../router';
-import { demoAccountsLink } from './link';
-import { errorMessage } from '../api/client';
-import { auth, login, logout } from '../auth';
+import { ApiError } from '../api/client';
+import { auth, isValidSession, type Session } from '../auth/session';
 
-// Module memory belongs to this tab. Ordinary logout, expiry and refresh forget the password.
-let password = '';
-export const unlocked = ref(false);
-export const switching = ref(false);
-export const switchError = ref('');
-let attempt: AbortController | undefined;
-
-// A successful logout remounts RouterView within the same route, even during a pending switch.
-watch(() => router.currentRoute.value.path, (_to, from) => {
-  if (from === demoAccountsLink?.to) {
-    attempt?.abort();
-    switchError.value = '';
+export async function requestDemoSession(username: string, signal: AbortSignal): Promise<Session> {
+  const headers = new Headers({ 'Content-Type': 'application/json', Accept: 'application/json' });
+  if (auth.session) headers.set('Authorization', `Bearer ${auth.session.accessToken}`);
+  const response = await fetch('/test/session', {
+    method: 'POST', body: JSON.stringify({ username }), headers,
+    mode: 'same-origin', credentials: 'omit', redirect: 'error', cache: 'no-store', signal,
+  });
+  if (!response.ok) {
+    const message = response.status === 401 || response.status === 403
+      ? '所选演示账号暂不可用，可能已停用。'
+      : response.status === 404 ? '此环境没有开放测试账号切换。' : '账号切换失败，请稍后重试。';
+    throw new ApiError(response.status, 'DEMO_SESSION_FAILED', message);
   }
-}, { flush: 'sync' });
-
-export function lock() {
-  password = '';
-  unlocked.value = false;
-}
-watch(() => auth.session, session => { if (!session) lock(); }, { flush: 'sync' });
-
-export async function switchAccount(username: string, enteredPassword: string) {
-  if (switching.value) return false;
-  const credential = enteredPassword || password;
-  if (!credential) return false;
-  attempt = new AbortController();
-  const { signal } = attempt;
-  switching.value = true;
-  switchError.value = '';
-  try {
-    if (auth.session) {
-      try { await logout({ requireRevocation: true }); }
-      catch {
-        if (!signal.aborted) switchError.value = '未能确认上一账号已退出。请重试切换。';
-        return false;
-      }
-    }
-    signal.throwIfAborted();
-    await login(username, credential, signal);
-    password = credential;
-    unlocked.value = true;
-    return true;
-  } catch (error) {
-    if (!signal.aborted) switchError.value = errorMessage(error);
-    return false;
-  } finally {
-    attempt = undefined;
-    switching.value = false;
-  }
+  const result: Session | null = await response.json().catch(() => null);
+  if (!isValidSession(result)) throw new ApiError(0, 'INVALID_SESSION', '服务未返回有效会话，请重试。');
+  return result;
 }

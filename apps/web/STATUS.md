@@ -1,10 +1,10 @@
 # Web 公共部分状态
 
-## 2026-12-11 测试站角色切换
+## 2026-12-11 独立角色测试沙盒
 
-- D-01-01、D-01-03，基线 `develop@21dbb25`。以 Vite `--mode staging` 构建后，登录页和登录后的主导航提供 `/test`。面板按需求 §6.4 展示 14 个演示账号，使用 D-01 的密码登录、会话权限和退出接口。共用口令首次登录成功后暂存在当前标签页内存中，锁定面板、退出、会话失效或刷新都会清除。换号先撤销旧会话，暂时失败时保留旧令牌供重试。原有身份版本使业务页面重建并丢弃晚到响应。[页面](src/shared/dev/DemoAccountsPage.vue) · [身份契约](../../contracts/d-identity.openapi.json)
-- 两种 Vite 构建与类型检查通过。WebKit 在本机隔离 D-01 demo 库实测 14 个账号、10 种角色，账号菜单与实际权限一致，13 个被替换的令牌及普通退出后的最后一个令牌均由 `/auth/me` 返回 401。自动回归另用受控服务响应覆盖密码错误、撤销失败后重试、锁定、刷新、中途离开、320px 视口与正式构建剔除。正式构建中扫描不到测试面板模块、入口或演示账号清单，直达 `/test` 显示应用的 404 页。[浏览器回归](tests/demo-accounts.browser.cjs) · [交付任务](../../docs/tasks/2026-12-11-dev-accounts-offline-production.md)
-- 本条记录的是本地构建及联调结果。线上发布、部署版本与网关响应由部署任务单独核验。
+- D-01-01、D-01-03。团队 staging 的登录页和已登录主导航使用整页链接打开 `/test`。沙盒从固定的 14 个演示账号中选择角色，浏览器只向同源 `POST /test/session` 发送用户名以及已有沙盒会话的 Bearer。服务端成功返回 D-01 格式的会话后进入 `/test/home`。失败保留浏览器当前身份，中途离开会丢弃晚到的响应。普通登录页沿用密码登录。[入口](src/shared/dev/DemoAccountsPage.vue) · [会话](src/shared/dev/switch-account.ts) · [D-01 契约](../../contracts/d-identity.openapi.json)
+- `vite build --mode sandbox` 使用 `/test/` 作为资源、路由和业务 API 的基础路径，并使用独立的 `campus.sandbox.session.v1` 会话键。默认正式版不注册沙盒入口；`--mode staging` 根站仅提供超链。三种构建及 Vue 类型检查通过。[构建配置](vite.config.ts) · [公共请求](src/shared/api/client.ts)
+- 本机 WebKit 使用三份真实静态构建和隔离的服务响应验证了 320px 下的 14 个按钮、主站到沙盒整页跳转、无口令切换、错误和并发点击处理、离开后的响应、权限菜单及退出。M1、M2 的申请与审批、M3、D 请求都使用沙盒 API，返回团队站后仍保留原有会话。正式产物和团队站产物均无切换模块及会话接口地址。服务集成、线上版本和网关隔离验收由交付记录跟踪。[浏览器回归](tests/demo-accounts.browser.cjs) · [交付任务](../../docs/tasks/2026-12-11-dev-accounts-offline-production.md)
 
 ## 2026-12-11 M1A-3 公共登录
 

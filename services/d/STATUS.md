@@ -1,5 +1,12 @@
 # D 模块状态与交接
 
+## 2026-12-11 公开演示沙盒选角
+
+- D-01-01、D-01-03。独立沙盒 ASGI 接受 `POST /test/session`，请求只含 `username`，返回正式 D-01 登录接口使用的会话结构。14 个合成用户名来自 [D 种子](identity/seed.py)，角色和权限实时读取沙盒库。访问者可直接选择演示系统管理员 `sysadmin`，独立初始管理员 `admin` 无法选择。[沙盒入口](../../docker/role-sandbox/sandbox_app.py)
+- 此入口只挂载于独立沙盒。启动及每次签发前均检查沙盒环境、专用数据库和非库主角色、由数据库管理员写入的库标记。正常 D ASGI 的接口契约仍为 [D-01 v1.0.0](../../contracts/d-identity.openapi.json)。沙盒令牌 15 分钟到期。切换成功与旧会话撤销、审计记录 `d.sandbox.select` 一并提交。过期或已撤销的令牌可重新进入选角，全沙盒每分钟最多受理 60 次成功选择。[会话管理](identity/auth.py)
+- 本机用两个独立 PostgreSQL 数据库验证了 14 个账号及其角色、两库令牌互不通用、后台退出和失效后重进、审计故障事务回滚、错误环境与 DB 标记拒绝、速率限制，以及正常 D 入口返回 404。运行 `.venv/bin/python -m unittest discover -s docker/role-sandbox -p test_sessions.py -v`，6 项通过。原有 `services.d.tests.test_identity_auth` 在另一只临时 PostgreSQL 容器内复跑，9 项通过。[回归用例](../../docker/role-sandbox/test_sessions.py) [任务与部署交接](../../docs/tasks/2026-12-11-dev-accounts-offline-production.md)
+- 本条证据来自本机隔离测试；共享 staging 的沙盒上线验收及发布版本待登记。
+
 ## 2026-12-11 M1A-3 D-02 同事务审计
 
 - D-02-02-R5 与 D-04-02 已实现。房间和座位登记、修改、停用、启用、注销均调用 D-04 的 `record(conn, event)`，在同一事务保存变更值。房间级联注销逐座记录。入口与响应继续使用 [D-02 v1.0.0](../../contracts/d-master-data.openapi.json)。
