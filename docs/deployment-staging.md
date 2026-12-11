@@ -5,8 +5,10 @@
 | GitHub 事件 | 工作流 | 目标 | 执行内容 |
 | --- | --- | --- | --- |
 | PR 新建、重开或更新，或推送到 `m1`、`m2`、`m3`、`m3-develop`、`codex/**` | [CI](../.github/workflows/ci.yml) | GitHub runner | 运行检查，构建 API 和 Web 镜像 |
-| 推送到 `develop` | [Deployment](../.github/workflows/deploy-staging.yml) | dev 主机，`staging` | 检查通过后传输源码，在 dev 构建并部署 |
-| 推送到 `main` | [Deployment](../.github/workflows/deploy-staging.yml) | master 主机，`production` | 检查、发布镜像、部署该次提交 |
+| 推送到 `develop`，含非文档改动 | [Deployment](../.github/workflows/deploy-staging.yml) | dev 主机，`staging` | 检查通过后传输源码，在 dev 构建并部署 |
+| 推送到 `main`，含非文档改动 | [Deployment](../.github/workflows/deploy-staging.yml) | master 主机，`production` | 检查、发布镜像、部署该次提交 |
+
+文档范围包括任意目录的 `.md` 文件、任意 `docs/` 目录内的文件（含报告配图和原型），以及仓库根目录的 `.pdf`、`.docx`、`.pptx` 文件。仅修改这些文件时跳过整条部署工作流。同一次推送若还修改了业务代码、Compose 配置或 `docker/staging-postgres-image.txt` 等部署输入，则照常检查并部署。纯文档 PR 仍运行普通 CI。
 
 生产环境的 `Deployment` 按 `Validate release`、`Publish checked images`、`Deploy to staging/production` 的顺序执行。同一环境的激活和回退按环境锁串行执行。PR 可以同时有分支推送和 PR 两种检查记录。[CI 触发策略的历史记录](tasks/2026-10-22-ci-triggers.md)
 
