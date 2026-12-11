@@ -13,6 +13,7 @@ export default defineConfig(({ mode }) => {
         // Only public versioned APIs are forwarded. /internal remains inaccessible.
         '^/api/m1/api/v1/': { target: env.M1_PROXY_TARGET || 'http://127.0.0.1:3101', rewrite: path => path.replace(/^\/api\/m1/, '') },
         '^/api/d/api/v1/': { target: env.D_PROXY_TARGET || 'http://127.0.0.1:3104', rewrite: path => path.replace(/^\/api\/d/, '') },
+        '^/api/m2/v1/': { target: env.M2_PROXY_TARGET || 'http://127.0.0.1:3102' },
         '^/api/m3/v1/': { target: env.M3_PROXY_TARGET || 'http://127.0.0.1:3103' },
       },
     },

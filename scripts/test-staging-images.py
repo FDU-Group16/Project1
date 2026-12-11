@@ -110,6 +110,8 @@ if program == "docker":
     if args[:1] == ["compose"]:
         entry["app_env"] = os.environ.get("D_APP_ENV")
         entry["test_accounts"] = os.environ.get("D_TEST_ACCOUNTS_ENABLED")
+        if args[-4:] == ["pull", "--policy", "missing", "mailpit"]:
+            finish(1 if state.get("mailpit_unavailable") else 0)
         if "exec" in args and "d-api" in args:
             passed = subprocess.run(args[args.index("d-api") + 1:],
                                     env=state["running_environment"]).returncode
@@ -251,12 +253,18 @@ class StagingImagesTest(unittest.TestCase):
         return self.run_script("pull-staging-images.sh", SHA, "fixture-user", API, WEB,
                                POSTGRES, stdin=TOKEN + "\n")
 
-    def test_dev_build_uses_one_api_for_four_services_and_pinned_postgres(self) -> None:
+    def test_E_05_AC1_dev_build_shares_versioned_api_and_pins_postgres(self) -> None:
         postgres = (self.repo / "docker/staging-postgres-image.txt").read_text().strip()
         self.assert_success(self.run_script("build-dev-images.sh", SHA))
         builds = self.docker_calls("build")
         self.assertEqual([r["args"][r["args"].index("--file") + 1] for r in builds],
                          ["docker/api.Dockerfile", "docker/web.Dockerfile"])
+        api_args = builds[0]["args"]
+        metadata = dict(api_args[i + 1].split("=", 1)
+                        for i, arg in enumerate(api_args) if arg == "--build-arg")
+        self.assertEqual(metadata["GIT_SHA"], SHA)
+        self.assertEqual(metadata["APP_VERSION"], "dev")
+        self.assertRegex(metadata["BUILT_AT"], r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$")
         self.assertEqual([r["args"][-1] for r in self.docker_calls("pull")], [postgres])
         tags = {r["args"][2]: r["args"][1] for r in self.docker_calls("tag")}
         api = tags[f"campus-resource-m1:{SHA}"]
@@ -476,6 +484,25 @@ class StagingImagesTest(unittest.TestCase):
                 settings = dict(line.split("=", 1) for line in env_file.read_text().splitlines())
                 self.assertEqual(settings["STAGING_WEB_PORT"], expected_port)
 
+    def test_E_05_AC3_existing_private_env_upgrades_without_rotating_credentials(self) -> None:
+        root = self.home / "campus-resource-staging"
+        root.mkdir()
+        env_file = root / ".env"
+        env_file.write_text("POSTGRES_PASSWORD=fixture-db\nD_M1_TOKEN=fixture-m1\nCUSTOM=fixture-custom\n")
+        self.assert_success(self.run_script("init-staging-env.sh"))
+        initial = env_file.read_bytes()
+        settings = dict(line.split("=", 1) for line in initial.decode().splitlines())
+        self.assertEqual(settings["POSTGRES_PASSWORD"], "fixture-db")
+        self.assertEqual(settings["CUSTOM"], "fixture-custom")
+        for key in ("D_M1_TOKEN", "D_NOTIFICATION_TOKEN", "D_AUDIT_TOKEN"):
+            self.assertEqual(settings[key], "fixture-m1")
+        tokens = [settings[k] for k in ("D_M2_TOKEN", "D_M3_TOKEN", "M1_M2_TOKEN")]
+        self.assertTrue(all(tokens))
+        self.assertEqual(len(set(tokens + ["fixture-m1"])), 4)
+        self.assert_success(self.run_script("init-staging-env.sh"))
+        self.assertEqual(env_file.read_bytes(), initial)
+        self.assertEqual(env_file.stat().st_mode & 0o777, 0o600)
+
     def test_production_check_rejects_running_test_accounts(self) -> None:
         self.assert_success(self.run_script("init-staging-env.sh"))
         staging_env = self.home / "campus-resource-staging" / ".env"
@@ -505,6 +532,39 @@ class StagingImagesTest(unittest.TestCase):
                     self.assertEqual(call["app_env"], "production")
                     self.assertEqual(call["test_accounts"], "0")
                     self.assertIn(str((production / ".env").resolve()), call["args"])
+
+    def test_E_05_AC3_upgrade_preserves_running_release_if_mailpit_unavailable(self) -> None:
+        for environment in ("staging", "production"):
+            with self.subTest(environment=environment):
+                self.env["DEPLOY_ENVIRONMENT"] = environment
+                root = self.home / f"campus-resource-{environment}"
+                release = root / "releases" / SHA
+                (release / "scripts").mkdir(parents=True)
+                previous = root / "releases" / ("b" * 40)
+                previous.mkdir()
+                for directory in (previous, release):
+                    shutil.copyfile(self.repo / "compose.staging.yaml", directory / "compose.staging.yaml")
+                shutil.copyfile(self.repo / "scripts/init-staging-env.sh", release / "scripts/init-staging-env.sh")
+                (root / "current").symlink_to(previous)
+                self.state.update(mailpit_unavailable=True, calls=[])
+                self.save_state()
+                # A missing private configuration must still block deployment.
+                env_file = root / ".env"
+                self.assertNotEqual(self.run_script("activate-staging.sh", SHA).returncode, 0)
+                self.assertFalse(env_file.exists())
+                self.assertEqual(self.docker_calls(), [])
+                env_file.write_text("POSTGRES_PASSWORD=existing-synthetic-password\n")
+                env_file.chmod(0o600)
+                self.assertNotEqual(self.run_script("activate-staging.sh", SHA).returncode, 0)
+                values = dict(line.split("=", 1) for line in env_file.read_text().splitlines()
+                              if line and not line.startswith("#"))
+                self.assertEqual(values["POSTGRES_PASSWORD"], "existing-synthetic-password")
+                self.assertTrue(values["D_M2_TOKEN"])
+                calls = [call["args"] for call in self.docker_calls("compose")]
+                self.assertEqual(calls[-1][-4:], ["pull", "--policy", "missing", "mailpit"])
+                self.assertFalse(any("up" in args or "down" in args for args in calls))
+                self.assertEqual((root / "current").resolve(), previous.resolve())
+                self.assertFalse((root / ".current-next").exists())
 
     def test_upload_failed_remote_pull_does_not_activate(self) -> None:
         self.state["remote_pull_failure"] = True
