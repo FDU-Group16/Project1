@@ -3,9 +3,11 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 from pathlib import Path
+import shlex
 import shutil
 import subprocess
 import sys
@@ -19,9 +21,11 @@ API = "ghcr.io/example/campus-api@sha256:" + "1" * 64
 WEB = "ghcr.io/example/campus-web@sha256:" + "2" * 64
 POSTGRES = "ghcr.io/example/campus-postgres@sha256:" + "3" * 64
 TOKEN = "fixture-token-must-stay-on-stdin"
+MIRROR = "cache.example.test"
 
 
 FAKE_SYSTEM = r'''import fcntl
+import hashlib
 import subprocess
 import json
 import os
@@ -37,6 +41,14 @@ args = sys.argv[1:]
 entry = {"program": program, "args": args}
 if program == "docker":
     entry["config"] = os.environ.get("DOCKER_CONFIG", "")
+    if entry["config"]:
+        auth_file = Path(entry["config"]) / "config.json"
+        auths = json.loads(auth_file.read_text()).get("auths", {}) if auth_file.is_file() else {}
+        entry["signed_in"] = sorted(key for key, value in auths.items() if value.get("auth"))
+        entry["ambient_auth"] = bool(os.environ.get("DOCKER_AUTH_CONFIG"))
+
+def image_id(ref):
+    return "sha256:" + hashlib.sha256(ref.encode()).hexdigest()
 
 def finish(code=0, output=""):
     with state_file.open("r+") as handle:
@@ -63,19 +75,24 @@ if program == "docker":
         config = Path(entry["config"])
         if not entry["config"] or not config.is_dir():
             finish(97, "login requires a private Docker config directory")
-        (config / "config.json").write_text('{"auths":{"ghcr.io":{}}}')
+        (config / "config.json").write_text('{"auths":{"ghcr.io":{"auth":"fixture-auth"}}}')
         finish(1 if state.get("login_failure") else 0, "Login Succeeded")
     if args[:2] == ["image", "inspect"]:
-        finish(0 if args[2] in state["local"] else 1)
+        ref = args[-1]
+        if ref not in state["local"]:
+            finish(1)
+        if "--format" in args:
+            finish(output=state.get("invalid_id", {}).get(ref, image_id(ref)))
+        finish()
     if args[:1] == ["pull"]:
         ref = args[-1]
-        if ref == state.get("fail_pull"):
-            finish(1, "fixture registry unavailable")
+        if ref == state.get("fail_pull") or ref in state.get("failed_pulls", []):
+            finish(1, "fixture registry unavailable: " + ref)
         if ref not in state["local"]:
             state["local"].append(ref)
         finish()
     if args[:1] == ["tag"]:
-        if args[1] not in state["local"]:
+        if args[1] not in state["local"] and not any(image_id(ref) == args[1] for ref in state["local"]):
             finish(98, "attempted to tag an unavailable image")
         state["local"].append(args[2])
         finish()
@@ -146,6 +163,13 @@ class StagingImagesTest(unittest.TestCase):
             source = ROOT / "scripts" / name
             if source.exists():
                 shutil.copyfile(source, self.repo / "scripts" / name)
+        # The deployed script always reads /etc. Mount the test equivalent in its copy.
+        self.mirror_file = self.root / "ghcr-pull-mirror"
+        pull_script = self.repo / "scripts" / "pull-staging-images.sh"
+        source_text = pull_script.read_text()
+        config_line = "mirror_file=/etc/project1/ghcr-pull-mirror"
+        self.assertEqual(source_text.count(config_line), 1)
+        pull_script.write_text(source_text.replace(config_line, "mirror_file=" + shlex.quote(str(self.mirror_file))))
         source = ROOT / "docker" / "staging-postgres-image.txt"
         if source.exists():
             shutil.copyfile(source, self.repo / "docker" / source.name)
@@ -191,6 +215,7 @@ class StagingImagesTest(unittest.TestCase):
         )
         self.read_state()
         self.assertNotIn(TOKEN, result.stdout + result.stderr)
+        self.assertNotIn(MIRROR, result.stdout + result.stderr)
         self.assertNotIn(TOKEN, json.dumps(self.state["calls"]))
         return result
 
@@ -251,6 +276,81 @@ class StagingImagesTest(unittest.TestCase):
                          [["pull", "--platform", "linux/amd64", WEB]])
         self.assertEqual(len(self.docker_calls("tag")), 6)
         self.assert_auth_cleaned()
+
+    def test_anonymous_mirror_pull_and_digest_cache_reuse(self) -> None:
+        self.mirror_file.write_text(MIRROR + "\n")
+        mirror_api = API.replace("ghcr.io", MIRROR)
+        mirror_pg = POSTGRES.replace("ghcr.io", MIRROR)
+        self.state["local"] = [mirror_api, WEB]
+        self.save_state()
+        self.assert_success(self.pull_images())
+        self.assert_success(self.pull_images())
+        self.assertEqual([c["args"] for c in self.docker_calls("pull")],
+                         [["pull", "--platform", "linux/amd64", mirror_pg]])
+        self.assertEqual(self.docker_calls("login"), [])
+        tags = self.docker_calls("tag")
+        self.assertEqual(len(tags), 12)
+        for service, expected in (("m1", mirror_api), ("web", WEB), ("postgres", mirror_pg)):
+            source = next(c["args"][1] for c in tags if c["args"][2] == f"campus-resource-{service}:{SHA}")
+            if expected == WEB:
+                self.assertEqual(source, WEB)
+            else:
+                self.assertEqual(source, "sha256:" + hashlib.sha256(expected.encode()).hexdigest())
+        self.assertEqual(list(self.tmp.iterdir()), [])
+
+    def test_mirror_miss_falls_back_with_isolated_ghcr_credentials(self) -> None:
+        self.mirror_file.write_text(MIRROR)
+        self.env["DOCKER_AUTH_CONFIG"] = '{"auths":{"cache.example.test":{"auth":"ambient"}}}'
+        mirror_web = WEB.replace("ghcr.io", MIRROR)
+        self.state.update(local=[API], fail_pull=mirror_web)
+        self.save_state()
+        self.assert_success(self.pull_images())
+        pulls = self.docker_calls("pull")
+        self.assertEqual([c["args"][-1] for c in pulls],
+                         [mirror_web, POSTGRES.replace("ghcr.io", MIRROR), WEB])
+        login, = self.docker_calls("login")
+        self.assertEqual(login["args"][1], "ghcr.io")
+        self.assertTrue(login["token_via_stdin"])
+        for call in pulls[:-1]:
+            self.assertNotEqual(call["config"], login["config"])
+            self.assertEqual(call["signed_in"], [])
+            self.assertFalse(call["ambient_auth"])
+        self.assertEqual(pulls[-1]["config"], login["config"])
+        self.assertEqual(pulls[-1]["signed_in"], ["ghcr.io"])
+        self.assertEqual(list(self.tmp.iterdir()), [])
+
+    def test_postgres_prefetch_is_optional_and_always_checks_the_ghcr_digest(self) -> None:
+        self.mirror_file.write_text(MIRROR)
+        upstream = (self.repo / "docker" / "staging-postgres-image.txt").read_text().strip()
+        mirror_ref = POSTGRES.replace("ghcr.io", MIRROR)
+        for cached, available in ((False, True), (True, True), (False, False)):
+            with self.subTest(cached=cached, available=available):
+                self.state.update(calls=[], local=[API, WEB] + ([upstream] if cached else []),
+                                  failed_pulls=[mirror_ref] + ([] if available else [upstream]))
+                self.save_state()
+                self.assert_success(self.pull_images())
+                pulls = self.docker_calls("pull")
+                expected = [mirror_ref] + ([] if cached else [upstream]) + [POSTGRES]
+                self.assertEqual([c["args"][-1] for c in pulls], expected)
+                self.assertEqual(pulls[-1]["signed_in"], ["ghcr.io"])
+                for call in pulls[:-1]:
+                    self.assertEqual(call["signed_in"], [])
+                    self.assertNotEqual(call["config"], pulls[-1]["config"])
+                postgres_tag, = [c for c in self.docker_calls("tag")
+                                 if c["args"][2] == f"campus-resource-postgres:{SHA}"]
+                self.assertEqual(postgres_tag["args"][1], POSTGRES)
+                self.assertEqual(list(self.tmp.iterdir()), [])
+
+    def test_unverified_mirror_image_and_failed_origin_do_not_change_aliases(self) -> None:
+        self.mirror_file.write_text(MIRROR)
+        ref = POSTGRES.replace("ghcr.io", MIRROR)
+        self.state.update(local=[API, WEB], invalid_id={ref: "unverified"}, fail_pull=POSTGRES)
+        self.save_state()
+        self.assertNotEqual(self.pull_images().returncode, 0)
+        upstream = (self.repo / "docker" / "staging-postgres-image.txt").read_text().strip()
+        self.assertEqual([c["args"][-1] for c in self.docker_calls("pull")], [ref, upstream, POSTGRES])
+        self.assertEqual(self.docker_calls("tag"), [])
+        self.assertEqual(list(self.tmp.iterdir()), [])
 
     def test_failed_third_pull_does_not_tag_any_release_alias(self) -> None:
         self.state["fail_pull"] = POSTGRES

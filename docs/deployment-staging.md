@@ -57,6 +57,8 @@ GitHub runner 使用该次运行的 `GITHUB_TOKEN` 发布 API、Web 和固定版
 
 工作流从本次运行的 artifact 读取三个不可变镜像 digest，再经 SSH 把该提交的 `git archive` 和 `images.env` 上传到 `$HOME/campus-resource-<环境>/releases/<提交 SHA>`。主机只拉取缺少的 digest，拉取凭据经 SSH 标准输入传递并保存于临时 Docker 配置目录，脚本退出时清理。[上传脚本](../scripts/deploy-staging-upload.sh) · [镜像拉取脚本](../scripts/pull-staging-images.sh)
 
+两台主机均可在 `/etc/project1/ghcr-pull-mirror` 写入一行专属镜像域名（纯主机名），由部署用户读取。主机先复用本地缓存，再按 GHCR 原仓库路径和同一 digest 匿名拉取。镜像服务缺少该包或 digest 时，主机会从官方 GHCR 拉取缺项。PostgreSQL 缺项还会使用匿名 Docker Hub 加速配置，按仓库锁定的上游 digest 尽力预取公共层；发布使用的 PostgreSQL 镜像仍须匹配本次 GHCR digest。只有官方 GHCR 登录使用 GitHub 令牌。省略该文件即可全程使用官方源；发布目标始终是 GHCR。
+
 镜像就绪后，脚本用 `docker compose up --no-build --pull never` 激活应用，检查 PostgreSQL、四个 API、Web 首页以及经 Web 转发的 M3 context 接口，通过后才更新该环境的 `current` 链接。部署失败时，脚本尝试恢复上一版应用；首次部署失败时会停止该次启动的服务。应用回退保留 PostgreSQL 数据卷，数据库迁移和数据恢复须单独核验。M3 配置了数据库连接时，会在服务启动前运行迁移。[激活与回退脚本](../scripts/activate-staging.sh) · [API 启动脚本](../scripts/start-api.sh)
 
 验收时，在 Actions 中核对目标环境与提交 SHA，再在该主机核对 `current` 指向的发布版本。以下为测试环境示例，生产主机将目录后缀改为 `production`。业务验收另需检查对应环境的身份、数据库和业务流程。
