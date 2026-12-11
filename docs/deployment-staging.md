@@ -5,10 +5,10 @@
 | GitHub 事件 | 工作流 | 目标 | 执行内容 |
 | --- | --- | --- | --- |
 | PR 新建、重开或更新，或推送到 `m1`、`m2`、`m3`、`m3-develop`、`codex/**` | [CI](../.github/workflows/ci.yml) | GitHub runner | 运行检查，构建 API 和 Web 镜像 |
-| 推送到 `develop` | [Deployment](../.github/workflows/deploy-staging.yml) | dev 主机，`staging` | 检查、发布镜像、部署该次提交 |
+| 推送到 `develop` | [Deployment](../.github/workflows/deploy-staging.yml) | dev 主机，`staging` | 检查通过后传输源码，在 dev 构建并部署 |
 | 推送到 `main` | [Deployment](../.github/workflows/deploy-staging.yml) | master 主机，`production` | 检查、发布镜像、部署该次提交 |
 
-`Deployment` 按 `Validate release`、`Publish checked images`、`Deploy to staging/production` 的顺序执行。同一环境的激活和回退按环境锁串行执行。PR 可以同时有分支推送和 PR 两种检查记录。[CI 触发策略的历史记录](tasks/2026-10-22-ci-triggers.md)
+生产环境的 `Deployment` 按 `Validate release`、`Publish checked images`、`Deploy to staging/production` 的顺序执行。同一环境的激活和回退按环境锁串行执行。PR 可以同时有分支推送和 PR 两种检查记录。[CI 触发策略的历史记录](tasks/2026-10-22-ci-triggers.md)
 
 ## 主机切换记录（2026-12-11）
 
@@ -53,11 +53,13 @@
 
 ## 镜像发布、健康检查与回退
 
-GitHub runner 使用该次运行的 `GITHUB_TOKEN` 发布 API、Web 和固定版本的 PostgreSQL 镜像。发布任务需要 `packages: write`，部署任务需要 `packages: read`。如果已有包未继承仓库访问权限，包维护者需授予当前仓库相应的 Actions 权限。API 与 Web 使用完整提交 SHA 标记，四个 API 服务复用同一镜像。普通 CI 和部署分别使用 `ci-api/ci-web`、`staging-api/staging-web` 构建缓存。[PostgreSQL 上游 digest](../docker/staging-postgres-image.txt) · [镜像复用记录](tasks/2026-10-22-image-reuse.md)
+在测试环境，GitHub 在 CI 通过后通过 SSH 上传该提交的源码。dev 按顺序构建 API 和 Web，复用本机 Docker 构建缓存，并按固定 digest 获取 PostgreSQL。首次构建需要访问基础镜像、PyPI 和 npm。构建成功后沿用现有激活与健康检查流程。[dev 构建脚本](../scripts/build-dev-images.sh)
 
-工作流从本次运行的 artifact 读取三个不可变镜像 digest，再经 SSH 把该提交的 `git archive` 和 `images.env` 上传到 `$HOME/campus-resource-<环境>/releases/<提交 SHA>`。主机只拉取缺少的 digest，拉取凭据经 SSH 标准输入传递并保存于临时 Docker 配置目录，脚本退出时清理。[上传脚本](../scripts/deploy-staging-upload.sh) · [镜像拉取脚本](../scripts/pull-staging-images.sh)
+在生产环境，GitHub runner 使用该次运行的 `GITHUB_TOKEN` 发布 API、Web 和固定版本的 PostgreSQL 镜像。发布任务需要 `packages: write`，部署任务需要 `packages: read`。如果已有包未继承仓库访问权限，包维护者需授予当前仓库相应的 Actions 权限。API 与 Web 使用完整提交 SHA 标记，四个 API 服务复用同一镜像。普通 CI 和部署分别使用 `ci-api/ci-web`、`staging-api/staging-web` 构建缓存。[PostgreSQL 上游 digest](../docker/staging-postgres-image.txt) · [镜像复用记录](tasks/2026-10-22-image-reuse.md)
 
-两台主机均可在 `/etc/project1/ghcr-pull-mirror` 写入一行专属镜像域名（纯主机名），由部署用户读取。主机先复用本地缓存，再按 GHCR 原仓库路径和同一 digest 匿名拉取。镜像服务缺少该包或 digest 时，主机会从官方 GHCR 拉取缺项。PostgreSQL 缺项还会使用匿名 Docker Hub 加速配置，按仓库锁定的上游 digest 尽力预取公共层；发布使用的 PostgreSQL 镜像仍须匹配本次 GHCR digest。只有官方 GHCR 登录使用 GitHub 令牌。省略该文件即可全程使用官方源；发布目标始终是 GHCR。
+生产工作流从本次运行的 artifact 读取三个不可变镜像 digest，再经 SSH 把该提交的 `git archive` 和 `images.env` 上传到 `$HOME/campus-resource-<环境>/releases/<提交 SHA>`。主机只拉取缺少的 digest，拉取凭据经 SSH 标准输入传递并保存于临时 Docker 配置目录，脚本退出时清理。[上传脚本](../scripts/deploy-staging-upload.sh) · [镜像拉取脚本](../scripts/pull-staging-images.sh)
+
+采用 GHCR 发布镜像的主机可在 `/etc/project1/ghcr-pull-mirror` 写入一行专属镜像域名（纯主机名），由部署用户读取。主机先复用本地缓存，再按 GHCR 原仓库路径和同一 digest 匿名拉取。镜像服务缺少该包或 digest 时，主机会从官方 GHCR 拉取缺项。PostgreSQL 缺项还会使用匿名 Docker Hub 加速配置，按仓库锁定的上游 digest 尽力预取公共层；发布使用的 PostgreSQL 镜像仍须匹配本次 GHCR digest。只有官方 GHCR 登录使用 GitHub 令牌。省略该文件即可全程使用官方源；发布目标始终是 GHCR。
 
 镜像就绪后，脚本用 `docker compose up --no-build --pull never` 激活应用，检查 PostgreSQL、四个 API、Web 首页以及经 Web 转发的 M3 context 接口，通过后才更新该环境的 `current` 链接。部署失败时，脚本尝试恢复上一版应用；首次部署失败时会停止该次启动的服务。应用回退保留 PostgreSQL 数据卷，数据库迁移和数据恢复须单独核验。M3 配置了数据库连接时，会在服务启动前运行迁移。[激活与回退脚本](../scripts/activate-staging.sh) · [API 启动脚本](../scripts/start-api.sh)
 

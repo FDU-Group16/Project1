@@ -69,6 +69,14 @@ if program == "docker":
     if args[:3] == ["buildx", "imagetools", "inspect"]:
         digest = state["registry"].get(args[3])
         finish(0 if digest else 1, digest or "")
+    if args[:1] == ["build"]:
+        dockerfile = args[args.index("--file") + 1]
+        if state.get("failed_build") == dockerfile:
+            finish(1)
+        ref = image_id(dockerfile)
+        Path(args[args.index("--iidfile") + 1]).write_text(ref)
+        state["local"].append(ref)
+        finish()
     if args[:1] == ["login"]:
         received = sys.stdin.read().rstrip("\n")
         entry["token_via_stdin"] = received == os.environ["FAKE_TOKEN"]
@@ -133,6 +141,8 @@ if program == "ssh":
         finish(output=state.get("current_sha", ""))
     if "--check" in command:
         finish(0 if state.get("healthy") else 1)
+    if "build-dev-images.sh" in command:
+        finish(1 if state.get("remote_build_failure") else 0)
     if "pull-staging-images.sh" in command:
         entry["token_via_stdin"] = sys.stdin.read().rstrip("\n") == os.environ["FAKE_TOKEN"]
         finish(1 if state.get("remote_pull_failure") else 0)
@@ -158,7 +168,7 @@ class StagingImagesTest(unittest.TestCase):
         for directory in (self.repo / "scripts", self.repo / "docker", self.bin,
                           self.home / ".ssh", self.tmp):
             directory.mkdir(parents=True)
-        for name in ("publish-staging-postgres.sh", "pull-staging-images.sh",
+        for name in ("publish-staging-postgres.sh", "pull-staging-images.sh", "build-dev-images.sh",
                      "deploy-staging-upload.sh", "init-staging-env.sh", "activate-staging.sh"):
             source = ROOT / "scripts" / name
             if source.exists():
@@ -240,6 +250,44 @@ class StagingImagesTest(unittest.TestCase):
     def pull_images(self) -> subprocess.CompletedProcess:
         return self.run_script("pull-staging-images.sh", SHA, "fixture-user", API, WEB,
                                POSTGRES, stdin=TOKEN + "\n")
+
+    def test_dev_build_uses_one_api_for_four_services_and_pinned_postgres(self) -> None:
+        postgres = (self.repo / "docker/staging-postgres-image.txt").read_text().strip()
+        self.assert_success(self.run_script("build-dev-images.sh", SHA))
+        builds = self.docker_calls("build")
+        self.assertEqual([r["args"][r["args"].index("--file") + 1] for r in builds],
+                         ["docker/api.Dockerfile", "docker/web.Dockerfile"])
+        self.assertEqual([r["args"][-1] for r in self.docker_calls("pull")], [postgres])
+        tags = {r["args"][2]: r["args"][1] for r in self.docker_calls("tag")}
+        api = tags[f"campus-resource-m1:{SHA}"]
+        self.assertEqual(len(tags), 6)
+        for svc in ("m2", "m3", "d"):
+            self.assertEqual(tags[f"campus-resource-{svc}:{SHA}"], api)
+        self.assertNotEqual(tags[f"campus-resource-web:{SHA}"], api)
+        self.assertEqual(tags[f"campus-resource-postgres:{SHA}"], postgres)
+
+    def test_failed_dev_build_preserves_release_tags(self) -> None:
+        self.state["failed_build"] = "docker/web.Dockerfile"
+        self.save_state()
+        self.assertNotEqual(self.run_script("build-dev-images.sh", SHA).returncode, 0)
+        self.assertEqual(self.docker_calls("tag"), [])
+
+    def test_dev_upload_gates_activation_and_needs_no_registry_credentials(self) -> None:
+        for key in ("STAGING_REGISTRY_USER", "STAGING_REGISTRY_TOKEN", "STAGING_API_IMAGE",
+                    "STAGING_WEB_IMAGE", "STAGING_POSTGRES_IMAGE"):
+            self.env.pop(key)
+        for failure in (True, False):
+            with self.subTest(build_fails=failure):
+                self.state.update(remote_build_failure=failure, calls=[])
+                self.save_state()
+                result = self.run_script("deploy-staging-upload.sh", "--build-on-dev")
+                self.assertEqual(result.returncode == 0, not failure, result.stderr)
+                commands = [r["args"][-1] for r in self.state["calls"] if r["program"] == "ssh"]
+                self.assertTrue(any("build-dev-images.sh" in cmd for cmd in commands))
+                self.assertFalse(any("pull-staging-images.sh" in cmd for cmd in commands))
+                self.assertEqual(any("activate-staging.sh" in cmd for cmd in commands), not failure)
+        self.env["DEPLOY_ENVIRONMENT"] = "production"
+        self.assertNotEqual(self.run_script("deploy-staging-upload.sh", "--build-on-dev").returncode, 0)
 
     def test_postgres_second_publish_reuses_registry_image(self) -> None:
         self.assert_success(self.run_script("publish-staging-postgres.sh"))
