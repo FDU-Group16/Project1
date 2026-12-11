@@ -61,6 +61,11 @@ verify_demo_login() {
   compose="cd \"$remote_root/releases/$GITHUB_SHA\" && DEPLOY_SHA=$GITHUB_SHA docker compose -p campus-resource-staging --env-file \"$remote_root/.env\" -f compose.staging.yaml"
   ssh "${ssh_options[@]}" "$ssh_target" \
     "$compose exec -T d-api python - < scripts/verify-staging-test-accounts.py"
+  if [[ -f scripts/verify-role-sandbox.py ]]; then
+    # Use the deployed HTTP gateway and its public demo accounts; no tester credentials are needed.
+    ssh "${ssh_options[@]}" "$ssh_target" \
+      "$compose exec -T d-api python - http://web < scripts/verify-role-sandbox.py"
+  fi
   if [[ -f tests/integration/run.py && -n "${D_DEMO_PASSWORD:-}" ]]; then
     # Compare once before any integration login attempts. Keep both passwords off argv and logs.
     local compare='import hmac, os, sys; sys.exit(0 if hmac.compare_digest(sys.stdin.buffer.read(), os.environ["D_DEMO_PASSWORD"].encode()) else "Staging integration password differs from the demo seed credential")'

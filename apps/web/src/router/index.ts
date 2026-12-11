@@ -1,29 +1,26 @@
 import { createRouter, createWebHistory } from 'vue-router';
 import { nextTick, watch } from 'vue';
 import { auth, restoreIdentity, hasPermission } from '../shared/auth';
-import { activateFromAddress } from '../shared/dev/switch-account';
-import { demoAccountsLink } from '../shared/dev/link';
 import { dRoutes } from '../modules/d/routes';
 import { m1Routes } from '../modules/m1/routes';
 import { m2Routes } from '../modules/m2/routes';
 import { m3Routes } from '../modules/m3/routes';
 
-if (import.meta.env.MODE === 'staging') activateFromAddress();
-
 export const router = createRouter({
   history: createWebHistory(import.meta.env.BASE_URL),
   routes: [
     {
-      path: '/',
+      path: import.meta.env.MODE === 'sandbox' ? '/home' : '/',
       name: 'home',
       component: () => import('../shared/pages/HomePage.vue'),
       meta: { title: '首页' },
     },
     // Gate the dynamic import itself so production emits no account-panel chunk.
-    ...(import.meta.env.MODE === 'staging' ? [{
-      path: demoAccountsLink!.to,
+    ...(import.meta.env.MODE === 'sandbox' ? [{
+      path: '/',
+      name: 'demo-accounts',
       component: () => import('../shared/dev/DemoAccountsPage.vue'),
-      meta: { title: demoAccountsLink!.label },
+      meta: { title: '切换演示账号' },
     }] : []),
     ...m1Routes,
     ...dRoutes,
@@ -55,19 +52,18 @@ export const router = createRouter({
 });
 
 router.beforeEach(async to => {
-  // Already-open tabs may receive another invite through a same-document link.
-  if (import.meta.env.MODE === 'staging' && /^\/test\/?$/.test(to.path) && new URLSearchParams(to.hash.slice(1)).has('invite')) {
-    activateFromAddress();
-    return { path: to.path, query: to.query, hash: '', replace: true };
-  }
-  if (import.meta.env.MODE === 'staging' && /^\/test\/?$/.test(to.path) && !window.isSecureContext) return;
   await restoreIdentity();
+  if (import.meta.env.MODE === 'sandbox' && !auth.session && (to.name === 'login' || to.meta.requiresAuth)) {
+    return { name: 'demo-accounts' };
+  }
   if (to.meta.requiresAuth && !auth.session) return { path: '/login', query: { redirect: to.fullPath } };
   if (Array.isArray(to.meta.permissionsAny) && !to.meta.permissionsAny.some(permission => typeof permission === 'string' && hasPermission(permission))) return '/403';
   if (typeof to.meta.permission === 'string' && !hasPermission(to.meta.permission)) return '/403';
 });
 watch(() => auth.epoch, () => {
-  if (!auth.session && router.currentRoute.value.meta.requiresAuth) void router.replace({ path: '/login', query: { redirect: router.currentRoute.value.fullPath } });
+  if (import.meta.env.MODE === 'sandbox' && !auth.session && router.currentRoute.value.name === 'login') {
+    void router.replace({ name: 'demo-accounts' });
+  } else if (!auth.session && router.currentRoute.value.meta.requiresAuth) void router.replace({ path: '/login', query: { redirect: router.currentRoute.value.fullPath } });
 });
 
 router.afterEach(async (to, from, failure) => {

@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { nextTick, onBeforeUnmount, onMounted, ref } from 'vue';
 import { RouterLink, useRouter } from 'vue-router';
+import { idempotencyKey } from '../../../shared/api/idempotencyKey';
 import AppIcon from '../../../shared/components/AppIcon.vue';
 import { errorMessage, type Category, type Room } from '../api';
 import { categoryLabels } from '../presentation';
@@ -45,7 +46,7 @@ async function submit() {
   submitting.value = true;
   const body = { roomId: roomId.value, category: category.value, title: title.value.trim(), description: description.value.trim() };
   const fingerprint = JSON.stringify(body);
-  if (!lastRequest || lastRequest.fingerprint !== fingerprint) lastRequest = { fingerprint, key: crypto.randomUUID() };
+  if (!lastRequest || lastRequest.fingerprint !== fingerprint) lastRequest = { fingerprint, key: idempotencyKey() };
   const abort = new AbortController();
   submitController = abort;
   try {

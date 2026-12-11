@@ -9,10 +9,10 @@ COPY apps/web/index.html apps/web/tsconfig.json apps/web/vite.config.ts ./
 COPY apps/web/src ./src
 
 ARG WEB_MODE=production
-RUN case "$WEB_MODE" in staging|production) ;; *) exit 1 ;; esac \
-    && npm run build -- --mode "$WEB_MODE" \
-    && if [ "$WEB_MODE" = staging ]; then mkdir -p dist/test && cp dist/index.html dist/test/index.html; fi
+RUN case "$WEB_MODE" in staging|sandbox|production) ;; *) exit 1 ;; esac \
+    && npm run build -- --mode "$WEB_MODE"
 
 FROM nginx:1.28-alpine
 COPY docker/nginx.conf /etc/nginx/conf.d/default.conf
+COPY docker/role-sandbox/production-routes.conf /etc/nginx/project1/test-routes.conf
 COPY --from=build /workspace/apps/web/dist /usr/share/nginx/html

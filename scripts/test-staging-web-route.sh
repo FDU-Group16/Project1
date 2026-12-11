@@ -1,63 +1,60 @@
 #!/usr/bin/env bash
-# Test the shipped Nginx image with and without the release-specific static mount.
+# Verify the actual front door with the same images, socket and static mounts used by staging.
 set -euo pipefail
 image=${1:?Pass the production Web image}
-site=${2:?Pass the staging-static export directory}
-site=$(cd "$site" && pwd)
-routes=$(cd "$(dirname "$0")/../docker/staging-picker" && pwd)/routes.conf
-[[ -s "$site/test/index.html" && -s "$routes" ]]
+overlay=$(cd "${2:?Pass the staging Web export directory}" && pwd)
+config=$(cd "$(dirname "$0")/../docker/role-sandbox" && pwd)
+[[ -s "$overlay/site/index.html" && -s "$overlay/sandbox/index.html" ]]
 containers=()
+socket=$(docker volume create)
 cleanup() {
-  for container in "${containers[@]}"; do docker stop "$container" >/dev/null; done
+  for container in ${containers[@]+"${containers[@]}"}; do docker stop "$container" >/dev/null; done
+  docker volume rm "$socket" >/dev/null
 }
 trap cleanup EXIT
-options=(--rm -d -p 127.0.0.1::80)
+aliases=()
 for upstream in m1-api m2-api m3-api d-api mailpit; do
-  options+=(--add-host "$upstream:127.0.0.1")
+  aliases+=(--add-host "$upstream:127.0.0.1")
 done
-check_status() {
-  local method=$1 path=$2 expected=$3 status
-  status=$(curl --noproxy '*' --silent --show-error --max-time 5 --request "$method" \
-    --output /dev/null --write-out '%{http_code}' "$origin$path")
-  [[ "$status" == "$expected" ]] || {
-    echo "$mode $method $path: expected $expected, received $status" >&2
-    return 1
-  }
-}
-
+sandbox=$(docker run --rm -d --network none "${aliases[@]}" \
+  -v "$socket:/run/role-sandbox" \
+  --mount "type=bind,src=$config/nginx.conf,dst=/etc/nginx/conf.d/default.conf,readonly" \
+  --mount "type=bind,src=$overlay/sandbox,dst=/usr/share/nginx/html/test,readonly" "$image")
+containers+=("$sandbox")
 for mode in production staging; do
-  mount=()
+  mounts=()
   expected=404
   if [[ "$mode" == staging ]]; then
-    mount=(--mount "type=bind,src=$site,dst=/usr/share/nginx/html,readonly"
-           --mount "type=bind,src=$routes,dst=/etc/nginx/project1/staging-routes/picker.conf,readonly")
+    mounts=(-v "$socket:/run/role-sandbox:ro"
+      --mount "type=bind,src=$overlay/site,dst=/usr/share/nginx/html,readonly"
+      --mount "type=bind,src=$config/ingress.conf,dst=/etc/nginx/project1/test-routes.conf,readonly")
     expected=200
   fi
-  container=$(docker run "${options[@]}" ${mount[@]+"${mount[@]}"} "$image")
+  container=$(docker run --rm -d -p 127.0.0.1::80 "${aliases[@]}" ${mounts[@]+"${mounts[@]}"} "$image")
   containers+=("$container")
   origin="http://$(docker port "$container" 80/tcp)"
-  # During startup Docker's published port can accept and reset a connection before Nginx listens.
   for ((attempt=0; attempt<40; attempt++)); do
-    if curl --noproxy '*' --fail --silent --max-time 2 "$origin/" >/dev/null; then break; fi
+    if curl --noproxy '*' -fs --max-time 2 "$origin/" >/dev/null; then break; fi
     sleep 0.25
   done
   if (( attempt == 40 )); then docker logs "$container" >&2; exit 1; fi
-  for url in /test /test/ /test/index.html; do
-    check_status GET "$url" "$expected"
+  for url in /test /test/ /test/index.html /test/m1; do
+    status=$(curl --noproxy '*' -s -o /dev/null -w '%{http_code}' "$origin$url")
+    [[ "$status" == "$expected" ]] || { echo "$mode $url: HTTP $status (expected $expected)" >&2; exit 1; }
   done
-  for url in /test/session /test/activate; do
-    if [[ "$mode" == production ]]; then
-      check_status GET "$url" 404
-      check_status POST "$url" 404
-    else
-      # A wrong method is rejected by the real staging Nginx configuration before contacting D.
-      check_status GET "$url" 405
-    fi
-  done
-  if docker exec "$container" grep -rl -- 'approver-cs' /usr/share/nginx/html/assets >/dev/null; then
-    [[ "$mode" == staging ]] || { echo 'Production contains the demo account catalog' >&2; exit 1; }
+  if [[ "$mode" == staging ]]; then
+    curl --noproxy '*' -fs "$origin/test" | cmp - "$overlay/sandbox/index.html"
+    asset=$(sed -n 's/.*src="\(\/test\/assets\/[^"]*\.js\)".*/\1/p' "$overlay/sandbox/index.html" | head -1)
+    [[ -n "$asset" ]]
+    curl --noproxy '*' -fs "$origin$asset" | cmp - "$overlay/sandbox/${asset#/test/}"
   else
-    [[ "$mode" == production ]] || { echo 'Staging account catalog is missing' >&2; exit 1; }
+    for url in /test/session /test/activate /test/api/d/api/v1/auth/me; do
+      status=$(curl --noproxy '*' -s -X POST -o /dev/null -w '%{http_code}' "$origin$url")
+      [[ "$status" == 404 ]]
+    done
   fi
-  echo "$mode /test HTTP $expected; picker routes and account catalog verified"
+  if docker exec "$container" grep -rl -- 'approver-cs' /usr/share/nginx/html/assets >/dev/null; then
+    echo "$mode primary application contains the sandbox account catalog" >&2; exit 1
+  fi
+  echo "$mode /test: HTTP $expected; primary assets isolated"
 done

@@ -1,9 +1,13 @@
 #!/usr/bin/env bash
-# Run on the staging host. The link is intended for exactly one tester.
+# On the staging host, report the entry point for the deployed release.
 set -euo pipefail
 set +x
 [[ "${DEPLOY_ENVIRONMENT:-staging}" == staging ]] || { echo "Run this on staging." >&2; exit 1; }
 cd -- "$HOME/campus-resource-staging/current"
+if [[ -f compose.role-sandbox.yaml ]]; then
+  echo "Open /test on the staging site to choose a demo account."
+  exit 0
+fi
 release=$(pwd -P)
 export DEPLOY_SHA="${release##*/}"
 [[ "$DEPLOY_SHA" =~ ^[0-9a-f]{40}$ && -f docker/staging-picker/staging_picker.py ]] || {

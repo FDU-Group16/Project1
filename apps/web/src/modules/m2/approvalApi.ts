@@ -1,4 +1,4 @@
-import { ApiError, jsonBody } from '../../shared/api/client';
+import { ApiError, fetchApi, jsonBody } from '../../shared/api/client';
 import { auth, clearSession } from '../../shared/auth/session';
 
 export interface ApprovalApplicationSummary {
@@ -45,7 +45,7 @@ async function m2Request<T>(path: string, options: RequestInit = {}): Promise<T>
   headers.set('Accept', 'application/json');
   if (options.body) headers.set('Content-Type', 'application/json');
   if (auth.session) headers.set('Authorization', `Bearer ${auth.session.accessToken}`);
-  const response = await fetch(`/api/m2/v1${path}`, { ...options, headers });
+  const response = await fetchApi(`/m2/v1${path}`, { ...options, headers });
   const body = response.status === 204 ? undefined : await response.json().catch(() => undefined);
   if (!response.ok) {
     if (response.status === 401 && auth.session) clearSession('登录已过期或无效，请重新登录。');
