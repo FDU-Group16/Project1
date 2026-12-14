@@ -165,6 +165,8 @@ if program == "ssh":
         finish(0 if state.get("healthy") else 1)
     if "build-dev-images.sh" in command:
         finish(1 if state.get("remote_build_failure") else 0)
+    if "tests/integration/run.py" in command:
+        finish(1 if state.get("failed_integration") else 0)
     if "pull-staging-images.sh" in command:
         entry["token_via_stdin"] = sys.stdin.read().rstrip("\n") == os.environ["FAKE_TOKEN"]
         finish(1 if state.get("remote_pull_failure") else 0)
@@ -467,9 +469,32 @@ class StagingImagesTest(unittest.TestCase):
                              for call in self.state["calls"]))
         self.assertEqual([call["args"][0] for call in self.docker_calls()], ["compose"])
 
+    def test_E_08_AC2_failed_check_of_newer_release_never_redeploys_old_sha(self) -> None:
+        self.state.update(current_sha="b" * 40, current_known=True, is_ancestor=True, healthy=False)
+        self.save_state()
+        self.assertNotEqual(self.run_script("deploy-staging-upload.sh", "--build-on-dev").returncode, 0)
+        commands = [c["args"][-1] for c in self.state["calls"] if c["program"] == "ssh"]
+        self.assertEqual(len(commands), 2)
+        self.assertIn("--check", commands[-1])
+
+    def test_E_05_AC2_integration_checks_revision_and_propagates_failure(self) -> None:
+        for revision, failed in ((SHA, False), (SHA, True), ("b" * 40, False)):
+            with self.subTest(revision=revision, failed=failed):
+                self.state.update(current_sha=revision, failed_integration=failed, calls=[])
+                self.save_state()
+                result = self.run_script("deploy-staging-upload.sh", "--run-integration")
+                self.assertEqual(result.returncode == 0, revision == SHA and not failed)
+                commands = [c["args"][-1] for c in self.state["calls"] if c["program"] == "ssh"]
+                self.assertEqual(len(commands), 2 if revision == SHA else 1)
+                if revision == SHA:
+                    self.assertIn(f"releases/{SHA}", commands[-1])
+                    self.assertIn(f"tests/integration/run.py --release-sha {SHA}", commands[-1])
+                self.assertFalse(any("activate-staging.sh" in cmd for cmd in commands))
+
     def test_production_cannot_use_the_staging_upload(self):
         self.env["DEPLOY_ENVIRONMENT"] = "production"
         self.assertNotEqual(self.run_script("deploy-staging-upload.sh", "--build-on-dev").returncode, 0)
+        self.assertNotEqual(self.run_script("deploy-staging-upload.sh", "--run-integration").returncode, 0)
         self.assertFalse(any(call["program"] == "ssh" for call in self.state["calls"]))
 
     def test_new_environment_web_port_defaults_to_80_and_allows_an_override(self) -> None:

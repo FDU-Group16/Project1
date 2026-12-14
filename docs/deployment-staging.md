@@ -2,7 +2,7 @@
 
 | 事件 | 目标 | 执行内容 |
 | --- | --- | --- |
-| 任意分支推送或 PR | GitHub runner | 运行 CI、构建镜像。PR 额外检查标题中的类型、范围和需求号。 |
+| 任意分支推送或 PR | GitHub runner | 运行 CI、构建镜像。PR 还检查标题并用刚构建的镜像运行 IT-01 至 IT-12。 |
 | 推送到 `develop`，含部署相关改动 | `staging` | 上传源码，在 dev 主机构建，运行迁移和演示种子，激活后验证正式登录并执行集成测试。 |
 | 推送到 `main`，含部署相关改动 | `production` | dev 构建本次 main 提交的不可变镜像包。通过生产环境审批后，runner 通过 SSH 将镜像包及该提交的部署文件交给生产。 |
 | 从 `main` 手动运行 **Roll back production** | `production` | 经审批重新部署指定版本以前在生产使用的镜像，检查四个 API 的版本。 |
@@ -60,7 +60,7 @@ Web 在 `/mailpit/` 提供演示收件箱。Mailpit 的 SMTP 1025 与网页 8025
 
 更换密钥时分别生成 Ed25519 部署密钥，将公钥加入对应部署用户的 `authorized_keys`。通过服务器控制台等可信渠道读取主机指纹，核对 `ssh-keyscan` 输出后再保存完整的 `known_hosts` 行。主机名须与对应的 SSH 地址一致，非默认端口采用 `[主机]:端口` 格式。工作流以 `BatchMode=yes`、`IdentitiesOnly=yes` 和 `StrictHostKeyChecking=yes` 连接。
 
-staging 的集成测试另需 `STAGING_BASE_URL`（runner 可访问的 Web 入口）和 `D_DEMO_PASSWORD`（与 staging 主机正式演示种子的密码一致）。机密仅通过对应环境注入。生产只使用 `prod` 种子及私有的首次管理员密码。
+共享 staging 的演示密码只在服务器原有的 D 容器中使用。隔离测试由 dev 主机生成一次性账号密码和服务令牌，无需在 GitHub 设置 `STAGING_BASE_URL` 或 `D_DEMO_PASSWORD`。dev 还需 GNU `timeout` 和支持 `!override` 的 Docker Compose 2.24.4 或更高版本。生产只使用 `prod` 种子及私有的首次管理员密码。
 
 生产发布经理和另一组代表应加入 `production` 的 Required reviewers。GitHub 原生环境规则允许任一名指定审核人批准。需要两名人员参与时，在发布 PR 与环境审批中分别记录两人的审核。正常部署和手动回退在连接生产主机前均检查环境是否配置有效审核人，并检查本次工作流是否有该环境的人为批准记录。缺少规则、批准记录或读取权限会使工作流失败。[生产审批检查](../scripts/deploy-check-production-review.sh) · [GitHub 环境审核规则](https://docs.github.com/en/rest/deployments/environments#get-an-environment)
 
@@ -71,7 +71,8 @@ staging 的集成测试另需 `STAGING_BASE_URL`（runner 可访问的 Web 入�
 1. main 通过仓库检查后，用 Actions REST 返回的 run ID 关联一次 develop 上的 `Build main images on dev`。构建任务从父运行取得原始 main SHA，检查 main 历史并上传该提交的 Git 归档，以只在 develop 可用的 staging SSH 凭据连接 dev。构建目录和缓存位于 `$HOME/campus-resource-main-builds/`。构建工作流不会激活 staging。生产资料只含基础 Compose、激活和校验脚本、数据库预置及 Dockerfile；每个文件与 main 的 Git 对象校验，Web 源码和 staging 静态层均留在 dev。生产只消费本次关联运行的 artifact，且构建工作流定义须与经审核的 main 内容相同。基础 API 和 Web 为生产构建，同一 SHA 优先复用已构建镜像 ID。首次构建写入 UTC 时间、SHA 及版本标签、发布 PR 版本或 `dev`；复用时保留原版本字符串。staging 另挂载专用静态目录。[构建工作流](../.github/workflows/build-production.yml) · [构建脚本](../scripts/build-dev-images.sh)
 2. 激活先校验 Compose、准备 Mailpit 镜像，启动或复用 PostgreSQL。内置数据库预置角色后，独立容器依次执行 D、M1、M2、M3 迁移，再执行 `python -m services.d.seed --profile demo`（staging）或 `--profile prod`（生产）。准备、迁移或种子失败会停止切换，原应用继续运行。此前已提交的数据库变更仍会保留。[激活脚本](../scripts/activate-staging.sh) · [角色与 schema 准备](../docker/provision-service-databases.py)
 3. 新应用启动后检查四个 API 的健康状态，核对各自 `/version` 返回的 `gitSha`，再检查 PostgreSQL、Web、M1 scheduler 和该版本声明的 worker。D worker 检查进程和通知投递表可读，M2 worker 检查进程。健康检查通过后原子更新 `current` 并写入 `deployments.log`。新应用启动或检查失败时会尝试恢复上版应用。[部署 Compose](../compose.staging.yaml) · [激活与恢复](../scripts/activate-staging.sh)
-4. staging 激活成功后，用正式 D-01 演示账号通过 Web 登录，检查身份、M3 业务接口、退出和会话撤销。仓库已有 `tests/integration/run.py` 时，同一 job 检查机密并运行 `uv run --frozen python tests/integration/run.py --base-url "$STAGING_BASE_URL"`。机密缺失、密码不一致或测试失败都会使工作流失败，staging 保持新版本以便排查。测试文件尚未交付时，日志会明确记录跳过，跨模块验收仍待执行。[正式账号验证](../scripts/verify-staging-test-accounts.py) · [部署入口](../scripts/deploy-staging-upload.sh)
+4. staging 激活后，通过共享 Web 网关登录，读取本人的预约、申请和报修数据，验证退出后旧令牌失效。若旧任务发现更新版本已部署且健康，跳过本次部署和联测。若无法确认该更新版本健康，任务失败并保留当前版本。[正式账号验证](../scripts/verify-staging-test-accounts.py)
+5. 同一部署任务通过 [`--run-integration`](../scripts/deploy-staging-upload.sh) 比对当前版本，再在 dev 主机该提交的目录内运行 `python3 tests/integration/run.py --release-sha "$GITHUB_SHA"`。使用同版本服务镜像和独立数据库、端口、邮件及凭据。停服务、停账号和推进业务时钟只发生在该临时项目内。任一场景失败、脚本缺失或清理失败均使任务失败，保留共享 staging 的已激活版本供排查。[复跑方法和逐项断言](../tests/integration/README.md)
 
 验收时保存 Actions 链接、环境、UTC 时间和目标提交 SHA。在对应主机可查看当前 SHA 和四个运行中 API 的版本。以下示例使用默认回环端口，生产主机将目录名改为 `campus-resource-production`。
 
