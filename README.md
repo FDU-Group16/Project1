@@ -1,6 +1,12 @@
 # 校园资源服务平台
 
-软件过程管理与工程伦理课程 Project 1。当前 `develop` 已集成 M1 座位预约及 D-02 房间/座位主数据；M2、M3 和 D 的其他子域仍按各自交接记录继续开发。
+软件过程管理与工程伦理课程 Project 1。平台包括 M1 座位预约、M2 整室申请与审批、M3 物业报修和 D 公共服务。
+
+## 需求评审与跨模块验收
+
+[需求总则](docs/requirements/00-需求说明与模板.md) · [冻结版本与变更记录](docs/requirements/基线与变更记录.md) · [12 月 14 日需求复核](docs/meetings/2026-12-14-需求复核.md) · [跨模块集成测试](tests/integration/README.md) · [部署流程](docs/deployment-staging.md)
+
+需求基线 `req-baseline-v1.0` 指向 12 月 11 日 [PR #6](https://github.com/FDU-Group16/Project1/pull/6) 的合并提交。复核后续改动时，先看变更单的批准状态，再按 IT 编号核对测试结果。
 
 ## 模块一需求文档
 
@@ -15,7 +21,7 @@
 - 单仓库分别管理依赖：根目录用 uv 与 `uv.lock` 管理后端，`apps/web` 用 npm 与 `package-lock.json` 管理前端。
 - OpenAPI 3.1：跨模块接口的评审契约，以 `contracts/` 为准。
 - PostgreSQL 18、Docker Compose：本地基础设施及 `develop` 测试环境部署；M1/D-02 使用独立 schema/账号和版本迁移。
-- GitHub Actions：依赖安装、前端构建、契约、健康及业务检查；`develop` 的测试部署仍需按业务依赖配置集成。
+- GitHub Actions 负责依赖安装、前端构建、契约和业务检查。PR 在 runner 上运行隔离联测，`develop` 部署完成后在 dev 主机用同版本镜像复测。
 
 选择依据、未定事项与方案比较见 [技术决策](docs/decisions/0001-stack.md)；服务边界见 [架构说明](docs/architecture.md)。
 
