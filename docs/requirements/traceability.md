@@ -55,20 +55,20 @@
 | AG-07 错误转述 | 附加项 | 已延期 | — | — | 12/11 冲刺范围外（DP-16 附加项代理今天不做），阶段 4 完成 |
 | AG-08 可追溯 | 附加项 | 已延期 | — | — | 12/11 冲刺范围外（DP-16 附加项代理今天不做），阶段 4 完成 |
 | AG-09 测试 | 附加项 | 已延期 | — | — | 12/11 冲刺范围外（DP-16 附加项代理今天不做），阶段 4 完成 |
-| M1-01 可见范围与访问控制 | P0 | 未开始 | — | — | — |
-| M1-02 座位搜索 | P0 | 未开始 | — | — | — |
-| M1-03 创建预约 | P0 | 未开始 | — | — | — |
-| M1-04 取消预约 | P0 | 未开始 | — | — | — |
-| M1-05 我的预约与详情 | P0 | 未开始 | — | — | — |
-| M1-06 再次预约（历史复用） | P0 | 未开始 | — | — | — |
-| M1-07 签到屏与每日签到码 | P0 | 未开始 | — | — | — |
-| M1-08 学生签到 | P0 | 已实现 | — | `b6d2734` | — |
-| M1-09 提醒与违约调度 | P0 | 已实现 | — | `b6d2734` | — |
-| M1-10 违约记录 | P0 | 未开始 | — | — | — |
-| M1-11 运营统计 | P0 | 未开始 | — | — | — |
-| M1-12 预约参数配置 | P0 | 未开始 | — | — | — |
-| M1-13 座位状态与来源追溯（M2/M3 写回提供方） | P0 | 未开始 | — | — | — |
-| M1-14 维修与停用期间的公平性 | P1 | 已延期 | — | — | 12/11 冲刺范围外（有时间就做项），期末前完成 |
+| M1-01 可见范围与访问控制 | P0 | 已验证 | `services/m1/tests/test_behavior.py:test_m101_department_filter_and_direct_booking_denial` | `faeb2b8` | — |
+| M1-02 座位搜索 | P0 | 已验证 | `services/m1/tests/test_search_completion.py:test_M1_02_AC1_other_student_never_gets_conflict_details_and_can_book_adjacent`<br>`services/m1/tests/test_behavior.py:test_M1_02_AC2_socket_contract_and_legacy_filter`<br>`services/m1/tests/test_search_completion.py:test_M1_02_AC2_building_room_socket_and_natural_order`<br>等共 9 项 | `faeb2b8` | — |
+| M1-03 创建预约 | P0 | 已验证 | `services/m1/tests/quota_mutation.py`<br>`services/m1/tests/test_behavior.py:test_M1_03_AC5_upcoming_quota_and_cancel` | `faeb2b8` | — |
+| M1-04 取消预约 | P0 | 已验证 | `services/m1/tests/test_behavior.py:test_m103_half_open_boundary_and_cancel` | — | — |
+| M1-05 我的预约与详情 | P0 | 已验证 | `services/m1/tests/test_behavior.py:test_m106_history_is_private_and_rebook_checks_current_rules`<br>`services/m1/tests/test_behavior.py:test_M1_06_AC1_M1_05_AC2_rebook_preserves_original_and_current` | — | — |
+| M1-06 再次预约（历史复用） | P0 | 已验证 | `services/m1/tests/test_behavior.py:test_M1_06_AC1_M1_05_AC2_rebook_preserves_original_and_current`<br>`services/m1/tests/test_behavior.py:test_m106_history_is_private_and_rebook_checks_current_rules` | — | — |
+| M1-07 签到屏与每日签到码 | P0 | 已验证 | `apps/web/src/modules/m1/tests/attendance.browser.cjs`<br>`services/m1/tests/test_behavior.py:test_M1_07_AC1_AC2_AC3_midnight_permissions_and_privacy` | — | — |
+| M1-08 学生签到 | P0 | 已验证 | `apps/web/src/modules/m1/tests/attendance.browser.cjs`<br>`services/m1/tests/test_behavior.py:test_M1_08_AC1_AC2_AC3_owner_room_day_and_time_window`<br>`services/m1/tests/test_behavior.py:test_M1_08_AC2_AC6_scan_owner_room_window_and_concurrency`<br>等共 5 项 | `b6d2734` | — |
+| M1-09 提醒与违约调度 | P0 | 已验证 | `services/m1/tests/test_behavior.py:test_m105_exact_deadlines_restart_and_breach_idempotency`<br>`services/m1/tests/test_behavior.py:test_m105_downtime_skips_obsolete_reminders`<br>`services/m1/tests/test_fairness.py:test_M1_10_AC3_M1_09_AC5_concurrent_catchup_warns_on_third_only` | `b6d2734` | — |
+| M1-10 违约记录 | P0 | 已验证 | `services/m1/tests/test_fairness.py:test_M1_10_AC1_M1_10_AC2_personal_snapshot_summary_and_window_boundary`<br>`apps/web/src/modules/m1/tests/attendance.browser.cjs`<br>`services/m1/tests/test_fairness.py:test_M1_10_AC3_M1_09_AC5_concurrent_catchup_warns_on_third_only`<br>等共 4 项 | — | — |
+| M1-11 运营统计 | P0 | 已验证 | `services/m1/tests/test_behavior.py:test_m107_statistics_facts_and_permissions` | — | — |
+| M1-12 预约参数配置 | P0 | 已验证 | `services/m1/tests/test_behavior.py:test_M1_12_settings_permissions_limits_and_horizon` | `faeb2b8` | — |
+| M1-13 座位状态与来源追溯（M2/M3 写回提供方） | P0 | 已验证 | `services/m1/tests/test_behavior.py:test_m108_revision_tombstone_union_and_payload_identity`<br>`services/m1/tests/test_behavior.py:test_m108_m2_conflict_m3_retains_booking_and_provenance` | — | — |
+| M1-14 维修与停用期间的公平性 | P1 | 已验证 | `apps/web/src/modules/m1/tests/attendance.browser.cjs`<br>`services/m1/tests/test_fairness.py:test_M1_14_AC1_multiple_orders_released_before_polling_preserve_waiver`<br>`services/m1/tests/test_fairness.py:test_M1_14_AC1_half_open_ended_released_and_late_orders_do_not_waive`<br>等共 4 项 | — | R1 和 R2 在本地验证，R3 依赖 X-08 停用联动，仍待集成 |
 | M1-15 提前签退 | P2 | 已延期 | — | — | 12/11 冲刺范围外（P2），期末前完成 |
 | M2-01 申请资格（权限门槛） | P0 | 未开始 | — | — | — |
 | M2-02 查看可申请教室与空闲情况 | P0 | 未开始 | — | — | — |
@@ -110,8 +110,8 @@
 ## 统计摘要
 
 - 需求总数：102
-- 已验证：6 · 已实现：11 · 已延期：27 · 未开始：58
-- 无测试覆盖的 P0 验收标准：214 项
+- 已验证：20 · 已实现：9 · 已延期：26 · 未开始：47
+- 无测试覆盖的 P0 验收标准：182 项
 
 ## 没有任何测试的 P0 验收标准
 
@@ -202,59 +202,27 @@
 - `E-11-AC1`
 - `E-13-AC1`
 - `E-13-AC2`
-- `M1-01-AC1`
-- `M1-01-AC2`
 - `M1-01-AC3`
 - `M1-01-AC4`
-- `M1-02-AC1`
-- `M1-02-AC2`
-- `M1-02-AC3`
-- `M1-02-AC4`
-- `M1-02-AC5`
-- `M1-02-AC6`
-- `M1-02-AC7`
-- `M1-02-AC8`
 - `M1-03-AC1`
 - `M1-03-AC2`
 - `M1-03-AC3`
 - `M1-03-AC4`
-- `M1-03-AC5`
 - `M1-03-AC6`
 - `M1-03-AC7`
 - `M1-03-AC8`
 - `M1-04-AC1`
 - `M1-04-AC2`
 - `M1-04-AC3`
-- `M1-04-AC4`
-- `M1-05-AC1`
-- `M1-05-AC2`
 - `M1-05-AC3`
 - `M1-05-AC4`
-- `M1-06-AC1`
 - `M1-06-AC2`
 - `M1-06-AC3`
-- `M1-07-AC1`
-- `M1-07-AC2`
-- `M1-07-AC3`
-- `M1-08-AC1`
-- `M1-08-AC2`
-- `M1-08-AC3`
-- `M1-08-AC4`
 - `M1-08-AC5`
-- `M1-08-AC6`
-- `M1-09-AC1`
-- `M1-09-AC2`
-- `M1-09-AC3`
 - `M1-09-AC4`
-- `M1-09-AC5`
 - `M1-09-AC6`
 - `M1-09-AC7`
-- `M1-10-AC1`
-- `M1-10-AC2`
-- `M1-10-AC3`
 - `M1-11-AC1`
-- `M1-11-AC2`
-- `M1-11-AC3`
 - `M2-01-AC1`
 - `M2-01-AC2`
 - `M2-01-AC3`

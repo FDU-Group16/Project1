@@ -1,4 +1,4 @@
-"""M1-05 durable restart-safe reminders, breach transition and outbox retries.
+"""M1-09/10/14 durable reminders, breach decisions and outbox retries.
 
 Run `python -m services.m1.scheduler --once` or without --once for polling.
 Tests inject `at`; HTTP callers cannot override the server clock.
@@ -15,19 +15,66 @@ from services.platform import utc_text
 from services.m1 import core, dependencies, events, monitoring
 
 
-def enqueue_notification(conn, row, kind, at):
+BREACH_WINDOW = timedelta(days=30)
+
+
+def enqueue_notification(conn, row, kind, at, *, waived=False):
     key = f"{row['id']}:{kind}"
     payload = events.notification(
-        key, row['user_id'], row['id'], kind, row['room_name'], row['seat_number'], row['starts_at']
+        key, row['user_id'], row['id'], kind, row['room_name'], row['seat_number'], row['starts_at'],
+        waived=waived,
     )
     core.enqueue(conn, key, 'notification', payload, at)
+
+
+def repair_at_start(conn, row):
+    # room_blocks only holds today's latest state. Reconstruct the last accepted
+    # revision per work order at the start, then apply that revision's interval.
+    # A RELEASED message uses the original startsAt and need not include endsAt.
+    return conn.execute(
+        """WITH latest AS (
+               SELECT DISTINCT ON (source_id) action, detail
+               FROM provenance
+               WHERE room_id = %s AND source_system = 'M3' AND created_at <= %s
+               ORDER BY source_id, (detail->>'revision')::bigint DESC
+           )
+           SELECT 1 FROM latest
+           WHERE action = 'ACTIVE'
+             AND (detail->>'startsAt')::timestamptz <= %s
+             AND COALESCE((detail->>'endsAt')::timestamptz, 'infinity') > %s
+           LIMIT 1""",
+        (row['room_id'], row['starts_at'], row['starts_at'], row['starts_at']),
+    ).fetchone() is not None
+
+
+def record_breach(conn, row, deadline, at):
+    # Both the threshold and the cooldown refer to the breach occurrence time,
+    # not the later polling or delivery time. The caller holds the user lock.
+    conn.execute(
+        """INSERT INTO breaches(id,reservation_id,user_id,room_id,seat_id,reason,occurred_at)
+           VALUES (%s,%s,%s,%s,%s,'NO_SHOW',%s) ON CONFLICT (reservation_id) DO NOTHING""",
+        (str(uuid4()), row['id'], row['user_id'], row['room_id'], row['seat_id'], deadline),
+    )
+    window = conn.execute(
+        """SELECT count(*) AS count, count(o.id) AS warnings
+           FROM breaches b LEFT JOIN outbox o ON o.id = b.reservation_id || ':BREACH_WARNING'
+           WHERE b.user_id = %s AND b.occurred_at > %s AND b.occurred_at <= %s""",
+        (row['user_id'], deadline - BREACH_WINDOW, deadline),
+    ).fetchone()
+    if window['count'] == 3 and window['warnings'] == 0:
+        enqueue_notification(conn, row, 'BREACH_WARNING', at)
 
 
 def process_due(at=None):
     at = at or core.now()
     changed = 0
     with core.DB.connection() as conn:
-        candidates = conn.execute("SELECT id,room_id,user_id FROM reservations WHERE status='RESERVED' AND starts_at - interval '15 minutes' <= %s",(at,)).fetchall()
+        # Catch up in event order, including after downtime spanning multiple bookings.
+        candidates = conn.execute(
+            """SELECT id,room_id,user_id FROM reservations
+               WHERE status='RESERVED' AND starts_at - interval '15 minutes' <= %s
+               ORDER BY starts_at, id""", (at,),
+        ).fetchall()
     for candidate in candidates:
         with core.DB.connection() as conn:
             core.lock(conn,'room:'+candidate['room_id'],'user:'+candidate['user_id'])
@@ -40,14 +87,19 @@ def process_due(at=None):
                 if before_start and row['created_at'] > scheduled:
                     continue
                 if scheduled <= at < row['starts_at'] + timedelta(minutes=(0 if before_start else 15)):
-                    enqueue_notification(conn, row, name, at)
+                    waived = not before_start and repair_at_start(conn, row)
+                    enqueue_notification(conn, row, name, at, waived=waived)
             deadline = row['starts_at']+timedelta(minutes=15)
             if at>=deadline:
                 conn.execute("UPDATE reservations SET status='NO_SHOW',cancelled_at=%s WHERE id=%s",(deadline,row['id']))
-                conn.execute("INSERT INTO breaches(id,reservation_id,user_id,room_id,seat_id,reason,occurred_at) VALUES (%s,%s,%s,%s,%s,'NO_SHOW',%s) ON CONFLICT DO NOTHING",
-                    (str(uuid4()),row['id'],row['user_id'],row['room_id'],row['seat_id'],deadline))
-                enqueue_notification(conn, row, 'NO_SHOW', at)
-                core.record(conn,'M1',row['id'],row['room_id'],'NO_SHOW',{'actorId':'m1-scheduler','seatId':row['seat_id'],'occurredAt':utc_text(deadline)},at)
+                detail = {'actorId': 'm1-scheduler', 'seatId': row['seat_id'], 'occurredAt': utc_text(deadline)}
+                waived = repair_at_start(conn, row)
+                if waived:
+                    detail['reason'] = 'WAIVED_ROOM_UNDER_REPAIR'
+                else:
+                    record_breach(conn, row, deadline, at)
+                enqueue_notification(conn, row, 'NO_SHOW', at, waived=waived)
+                core.record(conn, 'M1', row['id'], row['room_id'], 'NO_SHOW', detail, at)
                 changed += 1
     return changed
 
