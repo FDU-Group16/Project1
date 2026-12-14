@@ -82,6 +82,7 @@ class M1Behavior(unittest.TestCase):
                               headers={'Authorization':'Bearer test-'+source})
 
     def test_m101_department_filter_and_direct_booking_denial(self):
+        # M1-01-AC1 / M1-01-AC2: public and own department only, even on direct booking.
         result=self.search()
         self.assertEqual(result.status_code,200)
         self.assertEqual({i['roomId'] for i in result.json()['items']},{'public','cs'})
@@ -149,6 +150,78 @@ class M1Behavior(unittest.TestCase):
         self.assertEqual(result.status_code, 200, result.text)
         self.assertEqual(result.json()['status'], 'CHECKED_IN')
 
+    def test_M1_07_AC1_AC2_AC3_midnight_permissions_and_privacy(self):
+        # M1-07-AC3: neither audit nor provenance contains the room code.
+        path = '/api/v1/rooms/public/check-in-code'
+        self.assertEqual(self.client.get(path, headers=self.headers()).status_code, 403)
+        headers = self.headers('dev-room-admin')
+        self.clock = BASE + timedelta(hours=15, minutes=59)
+        result = self.client.get(path, headers=headers)
+        self.assertEqual(result.headers['Cache-Control'], 'no-store')
+        self.assertEqual(result.json()['roomName'], 'public')
+        code = result.json()['code']
+        self.assertEqual(self.client.get(path, headers=headers).json()['code'], code)
+        self.clock += timedelta(minutes=1)
+        self.assertEqual(result.json()['expiresAt'], utc_text(self.clock))
+        tomorrow = self.client.get(path, headers=headers).json()['code']
+        self.assertNotEqual(code, tomorrow)
+        with core.DB.connection() as conn:
+            records = conn.execute('SELECT * FROM provenance').fetchall()
+            events = conn.execute('SELECT payload FROM outbox').fetchall()
+        self.assertEqual(len(records), 3)
+        self.assertEqual(len(events), 3)
+        for value in (code, tomorrow):
+            self.assertNotIn(value, str(records) + str(events))
+
+    def test_M1_08_AC2_AC6_scan_owner_room_window_and_concurrency(self):
+        booking = self.book().json()
+        body = {'roomId': 'public', 'code': checkin.daily_code('public', BASE)}
+
+        def scan(user='dev-student-cs', **changes):
+            return self.client.post('/api/v1/check-in', json={**body, **changes}, headers=self.headers(user))
+
+        self.assertEqual(scan().json()['code'], 'NO_RESERVATION_TO_CHECK_IN')
+        self.clock = BASE + timedelta(hours=2)
+        self.assertEqual(scan('dev-room-admin').status_code, 403)
+        self.assertEqual(scan('dev-student-ee').status_code, 404)
+        self.assertEqual(scan(roomId='cs').status_code, 404)
+        self.assertEqual(scan(reservationId=booking['id']).status_code, 422)
+        lookup = '/api/v1/check-in?roomId=public'
+        self.assertEqual(self.client.get(lookup, headers=self.headers('dev-student-ee')).status_code, 404)
+        preview = self.client.get(lookup, headers=self.headers()).json()
+        self.assertEqual((preview['id'], preview['status']), (booking['id'], 'RESERVED'))
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            replies = list(pool.map(lambda _: scan(), range(2)))
+        for reply in replies:
+            self.assertEqual(reply.status_code, 200, reply.text)
+            self.assertEqual(reply.json()['id'], booking['id'])
+            self.assertEqual(reply.json()['status'], 'CHECKED_IN')
+        self.clock += timedelta(minutes=14)
+        self.assertEqual(scan().json()['checkedInAt'], replies[0].json()['checkedInAt'])
+        self.clock += timedelta(minutes=1)
+        self.assertEqual(scan().status_code, 404)
+        with core.DB.connection() as conn:
+            changes = conn.execute("SELECT * FROM provenance WHERE action='CHECKED_IN'").fetchall()
+        self.assertEqual(len(changes), 1)
+
+    def test_M1_08_AC3_AC4_scan_and_typed_attempts_share_lock(self):
+        booking = self.book().json()
+        self.clock = BASE + timedelta(hours=2)
+        path = f"/api/v1/reservations/{booking['id']}/check-in"
+        other = checkin.daily_code('cs', self.clock)
+        for _ in range(4):
+            result = self.client.post(path, json={'code': other}, headers=self.headers())
+            self.assertEqual(result.status_code, 422)
+        body = {'roomId': 'public', 'code': other}
+        self.assertEqual(self.client.post('/api/v1/check-in', json=body, headers=self.headers()).status_code, 422)
+        code = checkin.daily_code('public', self.clock)
+        body['code'] = code
+        self.assertEqual(self.client.post('/api/v1/check-in', json=body, headers=self.headers()).status_code, 429)
+        self.assertEqual(self.client.post(path, json={'code': code}, headers=self.headers()).status_code, 429)
+        self.clock += timedelta(minutes=10)
+        formatted = (code[:5] + ' - ' + code[5:]).lower()
+        self.assertEqual(self.client.post(path, json={'code': formatted}, headers=self.headers()).status_code, 200)
+
     def test_m103_duration_whole_hour_window_and_utc_validation(self):
         for start,end in [(2,7),(2,2),(2,2.5),(-1,1),(167,169)]:
             self.assertEqual(self.book(start=start,end=end).status_code,422)
@@ -174,6 +247,7 @@ class M1Behavior(unittest.TestCase):
         self.assertEqual(self.book(key='other-seat',user=winner,seat='s2').status_code,409)
 
     def test_m103_half_open_boundary_and_cancel(self):
+        # M1-04-AC4: the repeated cancellation is idempotent.
         first=self.book().json()
         self.assertEqual(self.book(key='adjacent',start=3,end=4).status_code,200)
         path='/api/v1/reservations/'+first['id']+'/cancel'
@@ -186,11 +260,12 @@ class M1Behavior(unittest.TestCase):
         current=next(r for r in replacement if r['startsAt']==self.payload()['startsAt'])
         self.assertEqual(self.client.post('/api/v1/reservations/'+current['id']+'/cancel',headers=self.headers()).status_code,409)
 
-    def test_m104_owner_room_day_and_time_window(self):
+    def test_M1_08_AC1_AC2_AC3_owner_room_day_and_time_window(self):
         reservation=self.book().json()
         path='/api/v1/reservations/'+reservation['id']+'/check-in'
         code=checkin.daily_code('public',BASE)
-        self.assertEqual(self.client.post(path,json={'code':code},headers=self.headers()).status_code,409)
+        denied = self.client.post(path, json={'code': code}, headers=self.headers())
+        self.assertEqual((denied.status_code, denied.json()['code']), (409, 'CHECKIN_NOT_OPEN'))
         self.clock=BASE+timedelta(hours=2)
         self.assertEqual(self.client.post(path,json={'code':code},headers=self.headers('dev-student-ee')).status_code,404)
         for wrong in ['错误编码',checkin.daily_code('cs',self.clock),checkin.daily_code('public',self.clock-timedelta(days=1))]:
@@ -199,7 +274,8 @@ class M1Behavior(unittest.TestCase):
         self.assertEqual(response.json()['status'],'CHECKED_IN')
         self.assertEqual(self.client.post(path,json={'code':code},headers=self.headers()).status_code,200)
         self.clock+=timedelta(minutes=15)
-        self.assertEqual(self.client.post(path,json={'code':code},headers=self.headers()).status_code,409)
+        denied = self.client.post(path, json={'code': code}, headers=self.headers())
+        self.assertEqual((denied.status_code, denied.json()['code']), (409, 'CHECKIN_CLOSED'))
 
     def test_m104_deadline_rechecked_after_lock_wait(self):
         reservation=self.book().json()
@@ -223,6 +299,7 @@ class M1Behavior(unittest.TestCase):
             self.assertEqual(self.client.get('/api/v1/rooms/public/check-in-code',headers=self.headers('dev-room-admin')).status_code,503)
 
     def test_m105_exact_deadlines_restart_and_breach_idempotency(self):
+        # M1-09-AC1 / M1-09-AC2: repeating every poll must not duplicate events.
         reservation=self.book().json()
         for minutes,expected in [(104,0),(105,1),(129,1),(130,2),(134,2),(135,3)]:
             self.clock=BASE+timedelta(minutes=minutes)
@@ -237,6 +314,7 @@ class M1Behavior(unittest.TestCase):
         self.assertEqual(self.book(key='released',user='dev-student-ee',start=3,end=4).status_code,200)
 
     def test_m105_downtime_skips_obsolete_reminders(self):
+        # M1-09-AC3: late recovery emits just the final notification.
         self.book()
         self.clock=BASE+timedelta(hours=4)
         self.assertEqual(scheduler.process_due(),1)
@@ -312,6 +390,7 @@ class M1Behavior(unittest.TestCase):
             self.assertEqual(conn.execute("SELECT state FROM outbox WHERE kind='notification'").fetchone()['state'],'SUPPRESSED')
 
     def test_m106_history_is_private_and_rebook_checks_current_rules(self):
+        # M1-05-AC1 and M1-06: a cancelled seat remains private, and rebooking checks the current room state.
         reservation=self.book().json()
         self.client.post('/api/v1/reservations/'+reservation['id']+'/cancel',headers=self.headers())
         self.assertEqual(self.client.get('/api/v1/reservations?scope=history',headers=self.headers()).json()['total'],1)
@@ -320,7 +399,25 @@ class M1Behavior(unittest.TestCase):
         result=self.client.post('/api/v1/reservations/'+reservation['id']+'/rebook',json={'startsAt':self.payload()['startsAt'],'endsAt':self.payload()['endsAt']},headers=self.headers(key='rebook'))
         self.assertEqual(result.status_code,409)
 
+    def test_M1_06_AC1_M1_05_AC2_rebook_preserves_original_and_current(self):
+        original = self.book().json()
+        endpoint = '/api/v1/reservations/' + original['id']
+        self.assertEqual(self.client.post(endpoint + '/cancel', headers=self.headers()).status_code, 200)
+        new_slot = self.payload(start=4, end=5)
+        created = self.client.post(endpoint + '/rebook', headers=self.headers(key='next'),
+                                   json={key: new_slot[key] for key in ('startsAt', 'endsAt')})
+        self.assertEqual(created.status_code, 200, created.text)
+        current = self.client.get('/api/v1/reservations?scope=current', headers=self.headers()).json()
+        history = self.client.get('/api/v1/reservations?scope=history', headers=self.headers()).json()
+        self.assertEqual((current['total'], history['total']), (1, 1))
+        self.assertEqual(current['items'][0]['id'], created.json()['id'])
+        self.assertEqual(current['items'][0]['seatId'], original['seatId'])
+        self.assertNotEqual(created.json()['id'], original['id'])
+        self.assertEqual(history['items'][0]['id'], original['id'])
+        self.assertEqual(history['items'][0]['status'], 'CANCELLED')
+
     def test_m107_statistics_facts_and_permissions(self):
+        # M1-11-AC2 / M1-11-AC3: student access is denied and statistics do not identify users.
         self.book()
         cancelled=self.book(key='other',seat='s2',start=3,end=4).json()
         self.client.post('/api/v1/reservations/'+cancelled['id']+'/cancel',headers=self.headers())
@@ -331,6 +428,7 @@ class M1Behavior(unittest.TestCase):
         self.assertNotIn('userId',str(result))
 
     def test_m108_revision_tombstone_union_and_payload_identity(self):
+        # M1-13-R2 through R5 and R8: revision checks and independent sources.
         first=self.block()
         self.assertEqual(first.status_code,200,first.text)
         self.assertEqual(self.block().json()['appliedAt'],first.json()['appliedAt'])
@@ -345,6 +443,7 @@ class M1Behavior(unittest.TestCase):
         self.assertEqual(self.block(key='tombstone',revision=2).status_code,409)
 
     def test_m108_m2_conflict_m3_retains_booking_and_provenance(self):
+        # M1-13-R6 / R7 / R9: reservation conflicts and writeback provenance.
         booking=self.book().json()
         response=self.block(source='m2',endsAt=self.payload()['endsAt'])
         self.assertEqual(response.status_code,409)
