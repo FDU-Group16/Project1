@@ -1,10 +1,11 @@
 """M1-08 / X provider boundary: network-only room blocks and provenance."""
+from hashlib import sha256
 from typing import Literal
 from fastapi import APIRouter, Depends, Header, Path, Query
 from pydantic import BaseModel,ConfigDict,Field
 from psycopg.types.json import Jsonb
 from services.platform import Problem,utc_text
-from services.m1 import core,dependencies
+from services.m1 import core,dependencies,events
 
 router=APIRouter()
 
@@ -29,6 +30,25 @@ def state(row):
     if row['ends_at'] is not None:
         result['endsAt']=utc_text(row['ends_at'])
     return result
+
+
+def notify_repair(conn, block, at):
+    # One stable event per reservation and work order, even across higher revisions.
+    # Hash the source ID because it can already occupy D-03's full 128-character limit.
+    order_key = sha256(block['source_id'].encode()).hexdigest()
+    reservations = conn.execute(
+        """SELECT id, user_id, room_name, seat_number, starts_at FROM reservations
+           WHERE room_id = %s AND status = 'RESERVED' AND starts_at > %s
+             AND ends_at > %s AND starts_at < COALESCE(%s::timestamptz, 'infinity')""",
+        (block['room_id'], at, block['starts_at'], block['ends_at']),
+    )
+    for booking in reservations:
+        key = f"{booking['id']}:ROOM_UNDER_REPAIR:{order_key}"
+        payload = events.notification(
+            key, booking['user_id'], booking['id'], 'ROOM_UNDER_REPAIR',
+            booking['room_name'], booking['seat_number'], booking['starts_at'],
+        )
+        core.enqueue(conn, key, 'notification', payload, at)
 
 
 def apply_block(source,source_id,body,authorization):
@@ -67,6 +87,8 @@ def apply_block(source,source_id,body,authorization):
             starts_at=EXCLUDED.starts_at,ends_at=EXCLUDED.ends_at,applied_at=EXCLUDED.applied_at,request_payload=EXCLUDED.request_payload RETURNING *''',
             (source,source_id,body.roomId,body.revision,body.status,start,end,at,Jsonb(payload))).fetchone()
         core.record(conn,source,source_id,body.roomId,body.status,{'revision':body.revision,'startsAt':body.startsAt,**({'endsAt':body.endsAt} if body.endsAt else {})},at)
+        if source == 'M3' and body.status == 'ACTIVE':
+            notify_repair(conn, row, at)
         return state(row)
 
 
