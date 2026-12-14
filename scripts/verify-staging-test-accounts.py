@@ -39,8 +39,12 @@ def verify():
                 raise ValueError("Unexpected D-01 identity")
             if "repair:report" not in user["permissions"]:
                 raise ValueError("Missing repair permission")
-            for path in ("/api/m3/v1/me", "/api/m3/v1/rooms", "/api/m3/v1/work-orders"):
-                client.get(path, headers=headers).raise_for_status()
+            for path in ("/api/m1/api/v1/reservations", "/api/m2/v1/applications",
+                         "/api/m3/v1/me", "/api/m3/v1/rooms", "/api/m3/v1/work-orders"):
+                response = client.get(path, headers=headers)
+                response.raise_for_status()
+                if not isinstance(response.json(), dict):
+                    raise ValueError("Expected a JSON business response")
         finally:
             client.post(auth_prefix + "/logout", headers=headers).raise_for_status()
         if client.get(auth_prefix + "/me", headers=headers).status_code != 401:
@@ -56,6 +60,6 @@ if __name__ == "__main__":
     except Exception:
         # HTTP errors can carry credential-bearing request objects. Keep all
         # bodies, headers, URLs, and driver details out of deployment output.
-        print("Waiting for password login, session revocation and M3 business access.", file=sys.stderr)
+        print("Waiting for password login, session revocation and M1/M2/M3 business access.", file=sys.stderr)
         sys.exit(1)
-    print("Formal D-01 staging login, M3 business access and session revocation verified.")
+    print("Formal D-01 staging login, M1/M2/M3 business access and session revocation verified.")

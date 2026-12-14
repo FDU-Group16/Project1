@@ -1,0 +1,39 @@
+# Always layered on compose.staging.yaml with a unique project and a private environment.
+services:
+  postgres:
+    restart: "no"
+    image: ${IT_POSTGRES_IMAGE:?}
+  d-api:
+    restart: "no"
+    image: ${IT_API_IMAGE:?}
+    ports: !reset []
+  d-worker:
+    restart: "no"
+    image: ${IT_API_IMAGE:?}
+    environment:
+      D_WORKER_INTERVAL_SECONDS: "1"
+  m1-api:
+    restart: "no"
+    image: ${IT_API_IMAGE:?}
+    ports: !override ["127.0.0.1::3101"]
+  m1-scheduler:
+    restart: "no"
+    image: ${IT_API_IMAGE:?}
+    command: ["python", "-m", "services.m1.scheduler", "--interval", "1"]
+  m2-api:
+    restart: "no"
+    image: ${IT_API_IMAGE:?}
+    ports: !reset []
+  m2-worker:
+    restart: "no"
+    image: ${IT_API_IMAGE:?}
+    environment:
+      M2_WORKER_INTERVAL_SECONDS: "1"
+  m3-api:
+    restart: "no"
+    image: ${IT_API_IMAGE:?}
+    ports: !reset []
+  web:
+    restart: "no"
+    image: ${IT_WEB_IMAGE:?}
+    ports: !override ["127.0.0.1::80"]
