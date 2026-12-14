@@ -1,4 +1,4 @@
-"""Strict consumer boundary for D-02 v0.1.0; additive provider fields are ignored.
+"""Consumer boundary for D-02 v1.0.0, compatible with older room responses.
 
 This is a wire schema, not D business logic or a provider implementation.
 """
@@ -52,6 +52,8 @@ class Seat(WireModel):
 class RoomWithSeats(WireModel):
     id: StableId
     name: str = Field(min_length=1,max_length=120)
+    code: str | None = Field(default=None, min_length=1, max_length=20, exclude_if=lambda value: value is None)
+    building: str | None = Field(default=None, min_length=1, max_length=30, exclude_if=lambda value: value is None)
     departmentId: Department | None  # Required even when null: missing never means public.
     openHour: int = Field(ge=0,le=23)
     closeHour: int = Field(ge=1,le=24)
