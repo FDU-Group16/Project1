@@ -89,3 +89,9 @@ jobs:
         run: |
           bash scripts/build-staging-web-overlay.sh "$GITHUB_SHA"
           bash scripts/test-staging-web-route.sh campus-resource-web:ci .staging-web
+      - name: Exercise isolated integration scenarios before merge
+        if: github.event_name == 'pull_request'
+        timeout-minutes: 15
+        run: |
+          docker pull axllent/mailpit:v1.34.1
+          python3 tests/integration/run.py

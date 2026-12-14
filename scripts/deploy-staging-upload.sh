@@ -10,8 +10,8 @@ if [[ ! "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ ]]; then
   exit 1
 fi
 
-[[ "${1:-}" == --build-on-dev && "${DEPLOY_ENVIRONMENT:-staging}" == staging ]] || {
-  echo "Use --build-on-dev for staging; production requires the offline release controller" >&2; exit 1;
+[[ ( "${1:-}" == --build-on-dev || "${1:-}" == --run-integration ) && "${DEPLOY_ENVIRONMENT:-staging}" == staging ]] || {
+  echo "Use --build-on-dev or --run-integration for staging; production requires the offline release controller" >&2; exit 1;
 }
 if [[ ! "$STAGING_SSH_HOST" =~ ^[A-Za-z0-9][A-Za-z0-9.-]*$ ]] ||
    [[ ! "$STAGING_SSH_USER" =~ ^[A-Za-z_][A-Za-z0-9_.-]*$ ]]; then
@@ -66,16 +66,18 @@ verify_demo_login() {
     ssh "${ssh_options[@]}" "$ssh_target" \
       "$compose exec -T d-api python - http://web < scripts/verify-role-sandbox.py"
   fi
-  if [[ -f tests/integration/run.py && -n "${D_DEMO_PASSWORD:-}" ]]; then
-    # Compare once before any integration login attempts. Keep both passwords off argv and logs.
-    local compare='import hmac, os, sys; sys.exit(0 if hmac.compare_digest(sys.stdin.buffer.read(), os.environ["D_DEMO_PASSWORD"].encode()) else "Staging integration password differs from the demo seed credential")'
-    printf '%s' "$D_DEMO_PASSWORD" |
-      ssh "${ssh_options[@]}" "$ssh_target" "$compose exec -T d-api python -c '$compare'"
-  fi
 }
 
 current_sha="$(ssh "${ssh_options[@]}" "$ssh_target" \
   "if [ -L \"$remote_root/current\" ]; then basename \"\$(readlink -f \"$remote_root/current\")\"; fi")"
+if [[ "$1" == --run-integration ]]; then
+  # A rerun may find a newer deployment. Never test a different revision or target the shared DB.
+  [[ "$current_sha" == "$GITHUB_SHA" ]] || { echo "Staging revision changed before integration" >&2; exit 1; }
+  ssh "${ssh_options[@]}" "$ssh_target" \
+    "cd \"$remote_root/releases/$GITHUB_SHA\" && timeout --kill-after=150s 12m python3 tests/integration/run.py --release-sha $GITHUB_SHA"
+  exit 0
+fi
+
 if [[ "$current_sha" =~ ^[0-9a-f]{40}$ ]] &&
    git cat-file -e "${current_sha}^{commit}" 2>/dev/null &&
    git merge-base --is-ancestor "$GITHUB_SHA" "$current_sha"; then
@@ -88,6 +90,10 @@ if [[ "$current_sha" =~ ^[0-9a-f]{40}$ ]] &&
     fi
     echo "$deployment_environment already runs $GITHUB_SHA or a healthy newer descendant; skipping"
     exit 0
+  fi
+  if [[ "$current_sha" != "$GITHUB_SHA" ]]; then
+    echo "A newer release could not be verified. Refusing to replace it with an older revision." >&2
+    exit 1
   fi
   echo "Recorded $deployment_environment release is unhealthy; redeploying $GITHUB_SHA" >&2
 fi
