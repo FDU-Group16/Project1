@@ -2,6 +2,12 @@
 
 软件过程管理与工程伦理课程 Project 1。当前 `develop` 已集成 M1 座位预约及 D-02 房间/座位主数据；M2、M3 和 D 的其他子域仍按各自交接记录继续开发。
 
+## 模块一需求文档
+
+**[M1 自习座位预约需求规格说明书](docs/requirements/M1-需求规格说明书.md)** 覆盖任务书附件 1 的七类要求。可按角色查业务流程，按需求编号查验收场景。第 7 节区分本轮范围、待评审差异和延期项。
+
+[逐条规则和验收编号](docs/requirements/M1-自习座位预约.md) · [接口契约](contracts/m1-public.md) · [本地验证记录](services/m1/tasks/2026-12-14-m1-completion.md)
+
 ## 技术栈
 
 - Python 3.12、FastAPI、Uvicorn：四个有独立 ASGI 入口的轻量 API 服务（M1、M2、M3、D）。
