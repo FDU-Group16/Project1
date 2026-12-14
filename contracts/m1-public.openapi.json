@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "M1 public API",
-    "version": "1.0.0",
+    "version": "1.1.0",
     "description": "M1 seat reservation API using D-01/02/03/04 1.0.0. See m1-public.md for behavior and compatibility."
   },
   "paths": {
@@ -74,6 +74,14 @@
                 }
               ],
               "title": "Roomid"
+            }
+          },
+          {
+            "name": "building",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
             }
           },
           {
@@ -1757,6 +1765,360 @@
           }
         ]
       }
+    },
+    "/api/v1/breaches/summary": {
+      "get": {
+        "summary": "Breach summary",
+        "operationId": "breach_summary",
+        "parameters": [
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "headers": {
+              "X-Dependency-Mode": {
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "real",
+                    "development-substitutes"
+                  ]
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BreachSummary"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid request",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Identity required",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Permission denied",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Dependency unavailable",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "userBearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/check-in": {
+      "post": {
+        "summary": "Check in by room",
+        "operationId": "check_in_by_room",
+        "parameters": [
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RoomCheckIn"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Success",
+            "headers": {
+              "X-Dependency-Mode": {
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "real",
+                    "development-substitutes"
+                  ]
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Reservation"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid request",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Identity required",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Permission denied",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Dependency unavailable",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "CHECKIN_LOCKED after five invalid attempts within ten minutes.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "userBearer": []
+          }
+        ]
+      },
+      "get": {
+        "summary": "Find the caller's check-in window by room",
+        "operationId": "check_in_candidate",
+        "parameters": [
+          {
+            "name": "roomId",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            }
+          },
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "headers": {
+              "X-Dependency-Mode": {
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "real",
+                    "development-substitutes"
+                  ]
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Reservation"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid request",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Identity required",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Permission denied",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Dependency unavailable",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "userBearer": []
+          }
+        ]
+      }
     }
   },
   "components": {
@@ -2052,6 +2414,18 @@
               "RAIL",
               "NONE"
             ]
+          },
+          "building": {
+            "type": "string"
+          },
+          "roomCode": {
+            "type": "string"
+          },
+          "openHour": {
+            "type": "integer"
+          },
+          "closeHour": {
+            "type": "integer"
           }
         },
         "required": [
@@ -2122,6 +2496,13 @@
             "enum": [
               "real"
             ]
+          },
+          "waiverReason": {
+            "type": "string",
+            "enum": [
+              "WAIVED_ROOM_UNDER_REPAIR"
+            ],
+            "description": "Returned on personal detail for maintenance-exempt NO_SHOW only."
           }
         },
         "required": [
@@ -2166,6 +2547,40 @@
             "items": {
               "$ref": "#/components/schemas/Seat"
             }
+          },
+          "userConflict": {
+            "type": "boolean"
+          },
+          "conflict": {
+            "type": "object",
+            "required": [
+              "id",
+              "roomName",
+              "seatNumber",
+              "startsAt",
+              "endsAt"
+            ],
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "roomName": {
+                "type": "string"
+              },
+              "seatNumber": {
+                "type": "string"
+              },
+              "startsAt": {
+                "type": "string",
+                "format": "date-time",
+                "pattern": "Z$"
+              },
+              "endsAt": {
+                "type": "string",
+                "format": "date-time",
+                "pattern": "Z$"
+              }
+            }
           }
         },
         "required": [
@@ -2194,6 +2609,12 @@
             "type": "string",
             "format": "date-time",
             "pattern": "Z$"
+          },
+          "roomName": {
+            "type": "string"
+          },
+          "seatNumber": {
+            "type": "string"
           }
         },
         "required": [
@@ -2241,6 +2662,9 @@
             "type": "string",
             "format": "date-time",
             "pattern": "Z$"
+          },
+          "roomName": {
+            "type": "string"
           }
         },
         "required": [
@@ -2479,6 +2903,45 @@
           "bookingHorizonDays",
           "maxUpcomingReservations"
         ]
+      },
+      "BreachSummary": {
+        "type": "object",
+        "required": [
+          "last30Days",
+          "total"
+        ],
+        "properties": {
+          "last30Days": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "total": {
+            "type": "integer",
+            "minimum": 0
+          }
+        }
+      },
+      "RoomCheckIn": {
+        "properties": {
+          "code": {
+            "type": "string",
+            "maxLength": 64,
+            "minLength": 1,
+            "title": "Code"
+          },
+          "roomId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "code",
+          "roomId"
+        ],
+        "title": "RoomCheckIn"
       }
     },
     "securitySchemes": {
