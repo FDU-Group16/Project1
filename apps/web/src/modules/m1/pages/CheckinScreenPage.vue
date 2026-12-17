@@ -80,7 +80,7 @@ onBeforeUnmount(() => {
           <h1>{{ screen.roomName }}</h1>
           <p>今日签到码</p>
           <strong class="digits">{{ screen.code.slice(0, 5) }}-{{ screen.code.slice(5) }}</strong>
-          <p>预约开始后 15 分钟内，请扫码确认<br />或在「我的预约」中输入上方签到码。</p>
+          <p>可提前 15 分钟签到，开始后满 15 分钟截止。<br />请扫码确认或在「我的预约」中输入上方签到码。</p>
         </section>
         <figure v-if="qr">
           <svg :viewBox="'0 0 ' + qr.size + ' ' + qr.size" shape-rendering="crispEdges" role="img" aria-label="本房间签到二维码">

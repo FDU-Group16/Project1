@@ -198,24 +198,46 @@ async function test_M1_08_AC1_manual_entry_and_M1_14_AC1_waiver(browser) {
     if (url.pathname === detail + '/check-in' && request.method() === 'POST') {
       attempts++;
       assert.deepEqual(request.postDataJSON(), { code: 'faced-01234' });
-      return { json: { ...booking, status: 'CHECKED_IN', checkedInAt: '2030-01-16T02:03:00Z' } };
+      return { json: { ...booking, status: 'CHECKED_IN', checkedInAt: '2030-01-16T01:45:00Z' } };
     }
   }, async page => {
-    await page.clock.install({ time: new Date('2030-01-16T01:59:30Z') });
-    await page.clock.pauseAt(new Date('2030-01-16T01:59:59Z'));
+    await page.setViewportSize({ width: 1366, height: 768 });
+    await page.clock.install({ time: new Date('2030-01-16T01:44:30Z') });
+    await page.clock.pauseAt(new Date('2030-01-16T01:44:59Z'));
     await page.goto(origin + '/m1/reservations/' + booking.id);
     await page.getByText('签到窗口').waitFor();
     const input = page.getByLabel('签到编码', { exact: true });
     assert.equal(await input.count(), 0);
+    await page.getByText(/09:45.*自动显示签到码输入框/).waitFor();
+    await page.getByText(/09:45.*10:15.*不含截止时刻/).waitFor();
     await page.clock.runFor(1000);
+    const cancel = page.getByRole('button', { name: '取消预约', exact: true });
+    await cancel.waitFor();
     await input.fill('faced-01234');
     await page.getByRole('button', { name: '确认签到' }).click();
     await page.getByText('签到时间', { exact: true }).waitFor();
     assert.equal(attempts, 1);
+    assert.equal(await cancel.count(), 0);
+    assert.equal(await input.count(), 0);
     waived = true;
     await page.reload();
     await page.getByText(/本次未签到不计违约/).waitFor();
     assert.equal(await input.count(), 0);
+  });
+}
+
+async function test_M1_08_AC2_window_closes_at_deadline(browser) {
+  await scenario(browser, student, url => {
+    if (url.pathname === m1 + '/reservations/' + booking.id) return { json: booking };
+  }, async page => {
+    await page.clock.install({ time: new Date('2030-01-16T02:14:30Z') });
+    await page.clock.pauseAt(new Date('2030-01-16T02:14:59Z'));
+    await page.goto(origin + '/m1/reservations/' + booking.id);
+    const input = page.getByLabel('签到编码', { exact: true });
+    await input.waitFor();
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    await page.clock.runFor(1000);
+    await input.waitFor({ state: 'hidden' });
   });
 }
 
@@ -228,6 +250,7 @@ async function main() {
     await test_M1_08_AC6_mobile_confirmation(browser, null);
     await test_M1_10_AC2_summary_and_retry(browser);
     await test_M1_08_AC1_manual_entry_and_M1_14_AC1_waiver(browser);
+    await test_M1_08_AC2_window_closes_at_deadline(browser);
     console.log('PASS M1-07 screen permissions, clock and rotation; M1-08 mobile confirmation and login; M1-10 summary, retry and empty view; M1-14 detail and typed entry');
   } finally {
     await browser.close();

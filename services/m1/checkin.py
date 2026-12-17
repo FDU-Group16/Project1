@@ -9,6 +9,7 @@ from services.platform import Problem, utc_text
 from services.m1 import core, dependencies
 
 router = APIRouter(prefix='/api/v1')
+CHECK_IN_MARGIN = timedelta(minutes=15)
 
 
 class CheckIn(BaseModel):
@@ -54,7 +55,7 @@ def _candidate(conn, user, room_id, at, *, lock=False):
         """SELECT * FROM reservations WHERE user_id=%s AND room_id=%s
            AND status IN ('RESERVED','CHECKED_IN')
            AND starts_at <= %s AND starts_at > %s""" + (" FOR UPDATE" if lock else ""),
-        (user['id'], room_id, at, at - timedelta(minutes=15)),
+        (user['id'], room_id, at + CHECK_IN_MARGIN, at - CHECK_IN_MARGIN),
     ).fetchone()
     if row is None:
         raise Problem(404, 'NO_RESERVATION_TO_CHECK_IN', '您在该自习室当前没有可签到的预约')
@@ -90,9 +91,10 @@ def _check_in(user, code, *, reservation_id=None, room_id=None):
         else:
             row = core.owned(conn, reservation_id, user, True)
         start = row['starts_at']
-        deadline = start + timedelta(minutes=15)
-        if at < start:
-            local = start.astimezone(core.LOCAL_TZ)
+        opens_at = start - CHECK_IN_MARGIN
+        deadline = start + CHECK_IN_MARGIN
+        if at < opens_at:
+            local = opens_at.astimezone(core.LOCAL_TZ)
             raise Problem(409, 'CHECKIN_NOT_OPEN', f'签到时间为 {local:%H:%M}–{deadline.astimezone(core.LOCAL_TZ):%H:%M}')
         if at >= deadline:
             raise Problem(409, 'CHECKIN_CLOSED', '签到时间已结束')
