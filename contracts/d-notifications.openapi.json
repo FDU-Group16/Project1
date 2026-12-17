@@ -1,0 +1,186 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "D-03 通知接口",
+    "version": "1.0.0",
+    "description": "需求 D-03-01～D-03-05。内部接口供 M1、M2、M3 用服务令牌提交通知；站内信接口供已登录用户读取本人通知。浏览器经 /api/d 前缀访问 /api/v1/…；/internal/ 不对浏览器开放。邮件由 d-worker 异步投递，「已接收」不等于「已送达」。"
+  },
+  "paths": {
+    "/internal/v1/notifications": {
+      "post": {
+        "operationId": "submitNotification",
+        "summary": "提交一条通知（服务令牌）",
+        "description": "被调用方 D 按令牌识别调用方（D_M1_TOKEN、D_M2_TOKEN、D_M3_TOKEN），sourceSystem 必须与调用方一致。同一 eventId 同内容重复提交返回 200 与首次相同的结果；内容不同返回 409。",
+        "security": [{ "serviceToken": [] }],
+        "requestBody": {
+          "required": true,
+          "content": { "application/json": { "schema": { "$ref": "#/components/schemas/NotificationRequest" } } }
+        },
+        "responses": {
+          "202": { "description": "首次接收", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/NotificationAccepted" } } } },
+          "200": { "description": "同一事件的重复提交", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/NotificationAccepted" } } } },
+          "401": { "$ref": "#/components/responses/Problem" },
+          "403": { "$ref": "#/components/responses/Problem" },
+          "409": { "$ref": "#/components/responses/Problem" },
+          "422": { "$ref": "#/components/responses/Problem" },
+          "503": { "$ref": "#/components/responses/Problem" }
+        }
+      }
+    },
+    "/api/v1/notifications": {
+      "get": {
+        "operationId": "listMyNotifications",
+        "summary": "本人站内信（时间倒序）",
+        "security": [{ "userToken": [] }],
+        "parameters": [
+          { "name": "unreadOnly", "in": "query", "schema": { "type": "boolean", "default": false } },
+          { "name": "offset", "in": "query", "schema": { "type": "integer", "minimum": 0, "default": 0 } },
+          { "name": "limit", "in": "query", "schema": { "type": "integer", "minimum": 1, "maximum": 100, "default": 20 } }
+        ],
+        "responses": {
+          "200": { "description": "本人通知", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/NotificationPage" } } } },
+          "401": { "$ref": "#/components/responses/Problem" },
+          "503": { "$ref": "#/components/responses/Problem" }
+        }
+      }
+    },
+    "/api/v1/notifications/unread-count": {
+      "get": {
+        "operationId": "countMyUnreadNotifications",
+        "summary": "本人未读数",
+        "security": [{ "userToken": [] }],
+        "responses": {
+          "200": {
+            "description": "未读数",
+            "content": { "application/json": { "schema": { "type": "object", "required": ["count"], "properties": { "count": { "type": "integer", "minimum": 0 } } } } }
+          },
+          "401": { "$ref": "#/components/responses/Problem" }
+        }
+      }
+    },
+    "/api/v1/notifications/read-all": {
+      "post": {
+        "operationId": "markAllMyNotificationsRead",
+        "summary": "把本人全部未读标为已读",
+        "security": [{ "userToken": [] }],
+        "responses": {
+          "200": {
+            "description": "本次标记的条数",
+            "content": { "application/json": { "schema": { "type": "object", "required": ["updated"], "properties": { "updated": { "type": "integer", "minimum": 0 } } } } }
+          },
+          "401": { "$ref": "#/components/responses/Problem" }
+        }
+      }
+    },
+    "/api/v1/notifications/{notificationId}/read": {
+      "post": {
+        "operationId": "markMyNotificationRead",
+        "summary": "把本人的一条通知标为已读（重复标记保持首次时间）",
+        "security": [{ "userToken": [] }],
+        "parameters": [{ "name": "notificationId", "in": "path", "required": true, "schema": { "type": "string" } }],
+        "responses": {
+          "200": {
+            "description": "已读",
+            "content": { "application/json": { "schema": { "type": "object", "required": ["id", "readAt"], "properties": { "id": { "type": "string" }, "readAt": { "$ref": "#/components/schemas/UtcTimestamp" } } } } }
+          },
+          "401": { "$ref": "#/components/responses/Problem" },
+          "404": { "$ref": "#/components/responses/Problem" }
+        }
+      }
+    }
+  },
+  "components": {
+    "securitySchemes": {
+      "serviceToken": { "type": "http", "scheme": "bearer", "description": "服务令牌，只在后端环境变量中" },
+      "userToken": { "type": "http", "scheme": "bearer", "description": "D-01 签发的用户令牌" }
+    },
+    "responses": {
+      "Problem": {
+        "description": "错误（Problem Details）",
+        "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
+      }
+    },
+    "schemas": {
+      "UtcTimestamp": { "type": "string", "format": "date-time", "description": "UTC，RFC 3339，带 Z" },
+      "Category": {
+        "type": "string",
+        "description": "D-03-05 通知目录",
+        "enum": [
+          "M1_RESERVATION_CREATED", "M1_REMINDER_BEFORE_START", "M1_REMINDER_CHECKIN", "M1_NO_SHOW", "M1_CANCELLED_BY_SYSTEM",
+          "M1_ROOM_UNDER_REPAIR", "M1_BREACH_WARNING", "M2_SUBMITTED", "M2_TASK_ASSIGNED", "M2_TASK_DUE_SOON", "M2_DEPT_APPROVED",
+          "M2_APPROVED", "M2_REJECTED", "M2_EXPIRED", "M2_SYNC_FAILED", "M3_SUBMITTED", "M3_ASSIGNED", "M3_IN_PROGRESS",
+          "M3_COMPLETED", "M3_REWORK", "M3_CLOSED", "M3_ESCALATED", "M3_AUTO_ACCEPTED", "M3_SYNC_FAILED"
+        ]
+      },
+      "NotificationRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["eventId", "recipientId", "category", "title", "body", "sourceSystem"],
+        "properties": {
+          "eventId": { "type": "string", "minLength": 1, "maxLength": 128, "description": "调用方生成的稳定键，如 m1:<预约ID>:REMINDER_BEFORE_START，重试时不变" },
+          "recipientId": { "type": "string", "minLength": 1, "maxLength": 128, "description": "D-01 用户 ID；不存在或已停用返回 422 RECIPIENT_INVALID" },
+          "category": { "$ref": "#/components/schemas/Category" },
+          "title": { "type": "string", "minLength": 1, "maxLength": 60 },
+          "body": { "type": "string", "minLength": 1, "maxLength": 500, "description": "不得包含签到码、密码或令牌" },
+          "link": { "type": ["string", "null"], "maxLength": 300, "description": "站内相对路径，以 / 开头且不以 // 开头" },
+          "channels": {
+            "type": ["array", "null"],
+            "items": { "type": "string", "enum": ["IN_APP", "EMAIL"] },
+            "minItems": 1,
+            "maxItems": 2,
+            "uniqueItems": true,
+            "description": "省略时两种渠道都发"
+          },
+          "sourceSystem": { "type": "string", "enum": ["M1", "M2", "M3"], "description": "必须与服务令牌对应的调用方一致，否则 403 SOURCE_SYSTEM_MISMATCH" },
+          "sourceRef": { "type": ["string", "null"], "maxLength": 128 }
+        }
+      },
+      "NotificationAccepted": {
+        "type": "object",
+        "required": ["eventId", "notificationId", "status"],
+        "properties": {
+          "eventId": { "type": "string" },
+          "notificationId": { "type": "string" },
+          "status": { "type": "string", "const": "accepted" }
+        }
+      },
+      "Notification": {
+        "type": "object",
+        "required": ["id", "category", "title", "body", "link", "sourceSystem", "sourceRef", "createdAt", "readAt"],
+        "properties": {
+          "id": { "type": "string" },
+          "category": { "$ref": "#/components/schemas/Category" },
+          "title": { "type": "string" },
+          "body": { "type": "string" },
+          "link": { "type": ["string", "null"] },
+          "sourceSystem": { "type": "string", "enum": ["D", "M1", "M2", "M3"] },
+          "sourceRef": { "type": ["string", "null"] },
+          "createdAt": { "$ref": "#/components/schemas/UtcTimestamp" },
+          "readAt": { "oneOf": [{ "$ref": "#/components/schemas/UtcTimestamp" }, { "type": "null" }] }
+        }
+      },
+      "NotificationPage": {
+        "type": "object",
+        "required": ["items", "total"],
+        "properties": {
+          "items": { "type": "array", "items": { "$ref": "#/components/schemas/Notification" } },
+          "total": { "type": "integer", "minimum": 0 }
+        }
+      },
+      "Problem": {
+        "type": "object",
+        "required": ["type", "title", "status", "code", "detail"],
+        "properties": {
+          "type": { "type": "string" },
+          "title": { "type": "string" },
+          "status": { "type": "integer" },
+          "code": {
+            "type": "string",
+            "description": "如 SERVICE_TOKEN_INVALID、SERVICE_TOKEN_NOT_CONFIGURED、SOURCE_SYSTEM_MISMATCH、NOTIFICATION_CATEGORY_UNKNOWN、RECIPIENT_INVALID、NOTIFICATION_EVENT_CONFLICT、NOTIFICATION_NOT_FOUND、INVALID_REQUEST"
+          },
+          "detail": { "type": "string" }
+        }
+      }
+    }
+  }
+}

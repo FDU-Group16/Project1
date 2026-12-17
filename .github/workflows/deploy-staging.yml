@@ -1,0 +1,139 @@
+name: CI and deployment
+
+on:
+  push:
+    branches: [develop, main]
+
+permissions:
+  contents: read
+
+jobs:
+  ci:
+    name: CI
+    uses: ./.github/workflows/ci.yml
+
+  changes:
+    name: Check deployment paths
+    needs: ci
+    runs-on: ubuntu-latest
+    outputs:
+      deploy: ${{ steps.paths.outputs.deploy }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: paths
+        env:
+          BEFORE: ${{ github.event.before }}
+        run: |
+          deploy=$(bash scripts/has-deploy-changes.sh "$BEFORE" "$GITHUB_SHA")
+          echo "deploy=$deploy" >> "$GITHUB_OUTPUT"
+
+  build-main:
+    name: Request exact main build on dev
+    if: github.ref == 'refs/heads/main' && needs.changes.outputs.deploy == 'true'
+    needs: changes
+    runs-on: ubuntu-latest
+    timeout-minutes: 65
+    permissions:
+      contents: read
+      actions: write
+    outputs:
+      run_id: ${{ steps.dispatch.outputs.run_id }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Dispatch using the existing develop-only staging environment
+        id: dispatch
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          api="repos/$GITHUB_REPOSITORY/actions"
+          run=$(gh api --method POST -H 'X-GitHub-Api-Version: 2026-03-10' \
+            "$api/workflows/build-production.yml/dispatches" -f ref=develop -f "inputs[parent_run]=$GITHUB_RUN_ID" --jq '.workflow_run_id')
+          [[ "$run" =~ ^[1-9][0-9]*$ ]]
+          while true; do
+            child=$(gh api "$api/runs/$run")
+            if [[ $(jq -r '.status' <<< "$child") == completed ]]; then break; fi
+            sleep 15
+          done
+          revision=$(jq -er 'select(.event=="workflow_dispatch" and .head_branch=="develop" and (.path | split("@")[0])==".github/workflows/build-production.yml" and .conclusion=="success") | .head_sha' <<< "$child")
+          # Only consume an artifact built by the workflow definition approved on main.
+          gh api -H 'Accept: application/vnd.github.raw+json' \
+            "repos/$GITHUB_REPOSITORY/contents/.github/workflows/build-production.yml?ref=$revision" > "$RUNNER_TEMP/builder.yml"
+          cmp .github/workflows/build-production.yml "$RUNNER_TEMP/builder.yml"
+          echo "run_id=$run" >> "$GITHUB_OUTPUT"
+
+  deploy:
+    name: Deploy to ${{ github.ref_name == 'main' && 'production' || 'staging' }}
+    if: >-
+      !cancelled() && needs.ci.result == 'success' && needs.changes.result == 'success' &&
+      needs.changes.outputs.deploy == 'true' &&
+      ((github.ref == 'refs/heads/develop' && needs.build-main.result == 'skipped') ||
+       (github.ref == 'refs/heads/main' && needs.build-main.result == 'success'))
+    needs: [ci, changes, build-main]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+    environment: ${{ github.ref_name == 'main' && 'production' || 'staging' }}
+    env:
+      DEPLOY_ENVIRONMENT: ${{ github.ref_name == 'main' && 'production' || 'staging' }}
+      SSH_SECRET_PREFIX: ${{ github.ref_name == 'main' && 'PRODUCTION_SSH' || 'STAGING_SSH' }}
+    concurrency:
+      group: campus-resource-${{ github.ref_name == 'main' && 'production' || 'staging' }}
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Download immutable images from the requested dev build
+        if: github.ref == 'refs/heads/main'
+        uses: actions/download-artifact@v5
+        with:
+          name: production-${{ github.sha }}
+          path: ${{ runner.temp }}/release
+          github-token: ${{ github.token }}
+          run-id: ${{ needs.build-main.outputs.run_id }}
+      - name: Verify the production approval
+        if: github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/deploy-check-production-review.sh
+      - name: Prepare SSH connection
+        env:
+          STAGING_SSH_PRIVATE_KEY: ${{ secrets[format('{0}_PRIVATE_KEY', env.SSH_SECRET_PREFIX)] }}
+          STAGING_SSH_KNOWN_HOSTS: ${{ secrets[format('{0}_KNOWN_HOSTS', env.SSH_SECRET_PREFIX)] }}
+        run: |
+          set -euo pipefail
+          test -n "$STAGING_SSH_PRIVATE_KEY"
+          test -n "$STAGING_SSH_KNOWN_HOSTS"
+          install -m 700 -d "$HOME/.ssh"
+          printf '%s\n' "$STAGING_SSH_PRIVATE_KEY" > "$HOME/.ssh/staging_key"
+          printf '%s\n' "$STAGING_SSH_KNOWN_HOSTS" > "$HOME/.ssh/known_hosts"
+          chmod 600 "$HOME/.ssh/staging_key" "$HOME/.ssh/known_hosts"
+      - name: Build and deploy checked commit on dev
+        id: staging
+        if: github.ref == 'refs/heads/develop'
+        env:
+          STAGING_SSH_HOST: ${{ secrets.STAGING_SSH_HOST }}
+          STAGING_SSH_USER: ${{ secrets.STAGING_SSH_USER }}
+          STAGING_SSH_PORT: ${{ secrets.STAGING_SSH_PORT }}
+        run: bash scripts/deploy-staging-upload.sh --build-on-dev
+      - name: Deploy checked commit to production
+        if: github.ref == 'refs/heads/main'
+        env:
+          STAGING_SSH_HOST: ${{ secrets[format('{0}_HOST', env.SSH_SECRET_PREFIX)] }}
+          STAGING_SSH_USER: ${{ secrets[format('{0}_USER', env.SSH_SECRET_PREFIX)] }}
+          STAGING_SSH_PORT: ${{ secrets[format('{0}_PORT', env.SSH_SECRET_PREFIX)] }}
+        run: bash scripts/deploy-offline-release.sh install "$GITHUB_SHA" "$RUNNER_TEMP/release"
+      - name: Run staging integration tests
+        if: github.ref == 'refs/heads/develop' && steps.staging.outputs.superseded != 'true'
+        env:
+          STAGING_SSH_HOST: ${{ secrets.STAGING_SSH_HOST }}
+          STAGING_SSH_USER: ${{ secrets.STAGING_SSH_USER }}
+          STAGING_SSH_PORT: ${{ secrets.STAGING_SSH_PORT }}
+        run: bash scripts/deploy-staging-upload.sh --run-integration

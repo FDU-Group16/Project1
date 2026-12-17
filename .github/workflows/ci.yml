@@ -1,0 +1,97 @@
+name: CI
+
+on:
+  push:
+    branches-ignore: [develop, main]
+  pull_request:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  pr-title:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - name: 检查 PR 标题
+        shell: bash
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          pattern='^(feat|fix|docs|test|refactor|chore|ci|release)\((d|m1|m2|m3|web|infra|docs|ci)\): .+ \[[A-Z0-9-]+(, ?[A-Z0-9-]+)*\]$'
+          if [[ ! "$PR_TITLE" =~ $pattern ]]; then
+            echo '::error::PR 标题应为 <type>(<scope>): <说明> [<需求号>]，例如 ci(infra): 校验 PR 标题 [E-03, E-04]'
+            exit 1
+          fi
+
+  scaffold:
+    runs-on: ubuntu-latest
+    env:
+      UV_CACHE_DIR: .uv-cache
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: apps/web/package-lock.json
+      - run: python -m pip install uv==0.10.0
+      - run: uv sync --frozen
+      - run: npm --prefix apps/web ci
+      - run: bash scripts/check.sh
+      - name: Check deployment paths and image releases
+        run: |
+          bash scripts/test-has-deploy-changes.sh
+          python3 scripts/test-staging-images.py
+          python3 scripts/test-offline-release.py
+      - name: Check the existing staging identity and public demo separately
+        run: |
+          docker pull --platform linux/amd64 postgres:18-alpine
+          PYTHONPATH=. uv run --frozen python docker/staging-picker/test_picker.py
+          uv run --frozen python -m unittest discover -s docker/role-sandbox -p test_sessions.py -v
+      - name: Validate production and staging Compose configurations
+        env:
+          DEPLOY_SHA: ${{ github.sha }}
+        run: |
+          docker compose --env-file .env.example -f compose.staging.yaml config --quiet
+          docker compose --env-file .env.example -f compose.staging.yaml -f compose.staging-web.yaml config --quiet
+          SANDBOX_INGRESS_VOLUME=ci-demo-ingress docker compose --env-file .env.example -f compose.staging.yaml -f compose.role-sandbox.yaml config --quiet
+      - uses: docker/setup-buildx-action@v4
+      - name: Build deployable API image
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: docker/api.Dockerfile
+          platforms: linux/amd64
+          pull: true
+          load: true
+          push: false
+          tags: campus-resource-api:ci
+          cache-from: type=gha,scope=ci-api,version=2
+          cache-to: type=gha,scope=ci-api,mode=max,version=2
+      - name: Build deployable Web image
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: docker/web.Dockerfile
+          platforms: linux/amd64
+          pull: true
+          load: true
+          push: false
+          tags: campus-resource-web:ci
+          cache-from: type=gha,scope=ci-web,version=2
+          cache-to: type=gha,scope=ci-web,mode=max,version=2
+      - name: Verify staging-only test page with the production Web image
+        run: |
+          bash scripts/build-staging-web-overlay.sh "$GITHUB_SHA"
+          bash scripts/test-staging-web-route.sh campus-resource-web:ci .staging-web
+      - name: Exercise isolated integration scenarios before merge
+        if: github.event_name == 'pull_request'
+        timeout-minutes: 15
+        run: |
+          docker pull axllent/mailpit:v1.34.1
+          python3 tests/integration/run.py

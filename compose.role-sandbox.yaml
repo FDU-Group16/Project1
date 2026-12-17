@@ -1,0 +1,57 @@
+# A second project shares the release's application images, never the main database or network.
+services:
+  web:
+    ports: !reset []
+    volumes:
+      - type: bind
+        source: ./.staging-web/sandbox
+        target: /usr/share/nginx/html/test
+        read_only: true
+        bind: { create_host_path: false }
+      - type: bind
+        source: ./docker/role-sandbox/nginx.conf
+        target: /etc/nginx/conf.d/default.conf
+        read_only: true
+        bind: { create_host_path: false }
+      - ingress:/run/role-sandbox
+    command: ["sh", "-ec", "rm -f /run/role-sandbox/web.sock; exec nginx -g 'daemon off;'"]
+    healthcheck:
+      test: ["CMD-SHELL", "test -S /run/role-sandbox/web.sock && nginx -t"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+  d-api:
+    ports: !reset []
+    environment:
+      APP_ENV: demo-sandbox
+      APP_MODULE: sandbox_app:app
+      PYTHONPATH: /sandbox:/workspace
+      D_TEST_ACCOUNTS_ENABLED: "0"
+      D_IDENTITY_URL: http://d-api:3104
+      D_SMTP_HOST: mailpit
+      D_SMTP_PORT: "1025"
+    volumes:
+      - type: bind
+        source: ./docker/role-sandbox/sandbox_app.py
+        target: /sandbox/sandbox_app.py
+        read_only: true
+        bind: { create_host_path: false }
+  d-worker:
+    environment:
+      D_PUBLIC_BASE_URL: /test
+      D_SMTP_HOST: mailpit
+      D_SMTP_PORT: "1025"
+  m1-api: { ports: !reset [] }
+  m2-api: { ports: !reset [] }
+  m3-api: { ports: !reset [] }
+
+networks:
+  default:
+    internal: true
+    enable_ipv6: false
+    driver_opts:
+      com.docker.network.bridge.gateway_mode_ipv4: isolated
+
+volumes:
+  ingress:
+    name: ${SANDBOX_INGRESS_VOLUME:?Set the isolated project socket volume}

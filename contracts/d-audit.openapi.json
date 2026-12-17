@@ -1,0 +1,316 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "D-04 Operation Audit",
+    "version": "1.0.0",
+    "description": "Append-only operation audit log ingestion and query APIs (D-04-01, D-04-03)."
+  },
+  "paths": {
+    "/internal/v1/audit-events": {
+      "post": {
+        "operationId": "createAuditEvent",
+        "summary": "Append an operation audit event",
+        "security": [
+          {
+            "serviceBearer": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AuditEventCreate"
+              }
+            }
+          }
+        },
+        "responses": {
+          "202": {
+            "description": "Audit event accepted for the first time",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuditEventAck"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "Idempotent replay with identical eventId and payload",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuditEventAck"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Invalid or missing service token",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Same eventId with different payload (AUDIT_EVENT_CONFLICT)",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation failed or detail exceeds 4 KB (AUDIT_DETAIL_TOO_LARGE)",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Service token or database unavailable",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/audit-events": {
+      "get": {
+        "operationId": "listAuditEvents",
+        "summary": "Query operation audit events (requires audit:read)",
+        "security": [
+          {
+            "identityBearer": []
+          }
+        ],
+        "parameters": [
+          { "name": "sourceSystem", "in": "query", "schema": { "type": "string", "enum": ["D", "M1", "M2", "M3"] } },
+          { "name": "action", "in": "query", "schema": { "type": "string" } },
+          { "name": "actorId", "in": "query", "schema": { "type": "string" } },
+          { "name": "targetType", "in": "query", "schema": { "type": "string" } },
+          { "name": "targetId", "in": "query", "schema": { "type": "string" } },
+          { "name": "result", "in": "query", "schema": { "type": "string", "enum": ["SUCCESS", "FAILURE"] } },
+          { "name": "from", "in": "query", "schema": { "type": "string", "format": "date-time" } },
+          { "name": "to", "in": "query", "schema": { "type": "string", "format": "date-time" } },
+          { "name": "offset", "in": "query", "schema": { "type": "integer", "minimum": 0, "default": 0 } },
+          { "name": "limit", "in": "query", "schema": { "type": "integer", "minimum": 1, "maximum": 100, "default": 20 } }
+        ],
+        "responses": {
+          "200": {
+            "description": "Paginated audit events ordered by occurredAt descending",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuditEventPage"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthenticated",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Missing audit:read permission",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid filter or time range exceeding 90 days",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/audit-events/{eventId}": {
+      "get": {
+        "operationId": "getAuditEvent",
+        "summary": "Get a single operation audit event (requires audit:read)",
+        "security": [
+          {
+            "identityBearer": []
+          }
+        ],
+        "parameters": [
+          { "name": "eventId", "in": "path", "required": true, "schema": { "type": "string" } }
+        ],
+        "responses": {
+          "200": {
+            "description": "Audit event detail",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuditEvent"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthenticated",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Missing audit:read permission",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Audit event not found",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "securitySchemes": {
+      "serviceBearer": {
+        "type": "http",
+        "scheme": "bearer"
+      },
+      "identityBearer": {
+        "type": "http",
+        "scheme": "bearer"
+      }
+    },
+    "schemas": {
+      "AuditActor": {
+        "type": "object",
+        "required": ["type", "id"],
+        "additionalProperties": false,
+        "properties": {
+          "type": { "type": "string", "enum": ["USER", "SYSTEM", "SERVICE"] },
+          "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+          "displayName": { "type": ["string", "null"], "maxLength": 128 }
+        }
+      },
+      "AuditTarget": {
+        "type": "object",
+        "required": ["type", "id"],
+        "additionalProperties": false,
+        "properties": {
+          "type": { "type": "string", "minLength": 1, "maxLength": 64 },
+          "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+          "code": { "type": ["string", "null"], "maxLength": 64 }
+        }
+      },
+      "AuditEventCreate": {
+        "type": "object",
+        "required": ["eventId", "occurredAt", "sourceSystem", "actor", "action", "target", "result"],
+        "additionalProperties": false,
+        "properties": {
+          "eventId": { "type": "string", "minLength": 1, "maxLength": 128 },
+          "occurredAt": { "type": "string", "format": "date-time" },
+          "sourceSystem": { "type": "string", "enum": ["D", "M1", "M2", "M3"] },
+          "actor": { "$ref": "#/components/schemas/AuditActor" },
+          "action": { "type": "string", "minLength": 1, "maxLength": 128 },
+          "target": { "$ref": "#/components/schemas/AuditTarget" },
+          "result": { "type": "string", "enum": ["SUCCESS", "FAILURE"] },
+          "detail": { "type": "object", "additionalProperties": true },
+          "traceId": { "type": ["string", "null"], "maxLength": 128 }
+        }
+      },
+      "AuditEventAck": {
+        "type": "object",
+        "required": ["eventId", "status"],
+        "additionalProperties": false,
+        "properties": {
+          "eventId": { "type": "string" },
+          "status": { "type": "string", "const": "accepted" }
+        }
+      },
+      "AuditEvent": {
+        "type": "object",
+        "required": ["eventId", "occurredAt", "sourceSystem", "actor", "action", "target", "result", "detail", "receivedAt"],
+        "additionalProperties": false,
+        "properties": {
+          "eventId": { "type": "string" },
+          "occurredAt": { "type": "string", "format": "date-time" },
+          "sourceSystem": { "type": "string", "enum": ["D", "M1", "M2", "M3"] },
+          "actor": { "$ref": "#/components/schemas/AuditActor" },
+          "action": { "type": "string" },
+          "target": { "$ref": "#/components/schemas/AuditTarget" },
+          "result": { "type": "string", "enum": ["SUCCESS", "FAILURE"] },
+          "detail": { "type": "object", "additionalProperties": true },
+          "traceId": { "type": ["string", "null"] },
+          "receivedAt": { "type": "string", "format": "date-time" }
+        }
+      },
+      "AuditEventPage": {
+        "type": "object",
+        "required": ["items", "total", "offset", "limit"],
+        "additionalProperties": false,
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": { "$ref": "#/components/schemas/AuditEvent" }
+          },
+          "total": { "type": "integer", "minimum": 0 },
+          "offset": { "type": "integer", "minimum": 0 },
+          "limit": { "type": "integer", "minimum": 1 }
+        }
+      },
+      "Problem": {
+        "type": "object",
+        "required": ["type", "title", "status", "code", "detail"],
+        "additionalProperties": true,
+        "properties": {
+          "type": { "type": "string" },
+          "title": { "type": "string" },
+          "status": { "type": "integer" },
+          "code": { "type": "string" },
+          "detail": { "type": "string" }
+        }
+      }
+    }
+  }
+}
