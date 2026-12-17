@@ -39,7 +39,7 @@ class SyntheticArchiveTests(unittest.TestCase):
     """Verify archives from both Docker stores without invoking a daemon."""
 
     def verify_fixture(self, layout, *, platform="linux/amd64", corrupt=None,
-                       repo_tag=None, oci_name=None):
+                       repo_tag=None, oci_name=None, attestation=None):
         sha = "1" * 40
         media = "application/vnd.oci.image."
         files = {}
@@ -89,6 +89,37 @@ class SyntheticArchiveTests(unittest.TestCase):
             tags = [repo_tag.format(id=ids[kind])] if kind == "api" and repo_tag else None
             docker_manifest.append({"Config": config_path, "RepoTags": tags, "Layers": []})
 
+        if attestation:
+            # Docker 29 exports Mailpit's build proof alongside the image roots.
+            subject = manifests[-1].copy()
+            if attestation == "unrelated":
+                subject, _ = blob({"schemaVersion": 2}, "manifest.v1+json")
+            if attestation == "config-subject":
+                subject = config
+            empty, empty_path = blob({}, "empty.v1+json")
+            empty["mediaType"] = "application/vnd.oci.empty.v1+json"
+            empty["data"] = "e30="
+            if attestation == "inline":
+                del files[empty_path]
+            if attestation == "invalid-config":
+                empty["data"] = "W10="
+            layer, layer_path = blob({"predicate": {}}, "layer.v1.tar")
+            layer["mediaType"] = "application/vnd.in-toto+json"
+            if attestation == "missing-layer":
+                del files[layer_path]
+            if attestation == "wrong-size":
+                layer["size"] += 1
+            if attestation == "image-layer":
+                layer["mediaType"] = media + "layer.v1.tar"
+            proof, _ = blob({
+                "schemaVersion": 2, "mediaType": media + "manifest.v1+json",
+                "artifactType": "application/vnd.docker.attestation.manifest.v1+json",
+                "config": empty, "layers": [layer], "subject": subject,
+            }, "manifest.v1+json")
+            if attestation == "named":
+                proof["annotations"] = {"org.opencontainers.image.ref.name": "unexpected:tag"}
+            manifests.insert(0, proof)
+
         files["manifest.json"] = json.dumps(docker_manifest).encode()
         if layout != "classic":
             files["oci-layout"] = b'{"imageLayoutVersion":"1.0.0"}'
@@ -115,6 +146,19 @@ class SyntheticArchiveTests(unittest.TestCase):
             with self.subTest(layout=layout):
                 result = self.verify_fixture(layout)
                 self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_E_06_mailpit_attestation_is_not_a_fifth_image(self):
+        for case in ("attached", "inline"):
+            with self.subTest(case=case):
+                result = self.verify_fixture("manifest", attestation=case)
+                self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_E_06_rejects_unrelated_or_invalid_attestations(self):
+        for case in ("unrelated", "config-subject", "invalid-config", "missing-layer",
+                     "wrong-size", "image-layer", "named"):
+            with self.subTest(case=case):
+                result = self.verify_fixture("manifest", attestation=case)
+                self.assertNotEqual(result.returncode, 0)
 
     def test_rejects_wrong_platform_corrupt_content_and_embedded_names(self):
         cases = [
