@@ -57,6 +57,8 @@ INDEX_TYPES = {"application/vnd.oci.image.index.v1+json",
                "application/vnd.docker.distribution.manifest.list.v2+json"}
 CONFIG_TYPES = {"application/vnd.oci.image.config.v1+json",
                 "application/vnd.docker.container.image.v1+json"}
+ATTESTATION_TYPE = "application/vnd.docker.attestation.manifest.v1+json"
+EMPTY_CONFIG = "sha256:" + hashlib.sha256(b"{}").hexdigest()
 BLOB_PATH = re.compile(r"blobs/sha256/([0-9a-f]{64})|([0-9a-f]{64})\.json")
 MAX_METADATA = 4 * 1024 * 1024
 
@@ -135,6 +137,30 @@ def verify_archive(path, images):
                 raise ValueError("Named OCI images are not permitted")
         return digest
 
+    image_manifests = set()
+
+    def verify_attestation(descriptor, document):
+        if (descriptor["mediaType"] != "application/vnd.oci.image.manifest.v1+json"
+                or document["mediaType"] != descriptor["mediaType"] or document["schemaVersion"] != 2):
+            raise ValueError("Invalid OCI attestation manifest")
+        subject = document["subject"]
+        if (checked_digest(subject), subject["mediaType"]) not in image_manifests:
+            raise ValueError("Attestation does not reference a release image manifest")
+        config = document["config"]
+        # OCI permits the canonical two-byte empty config to be embedded inline.
+        if (config["mediaType"] != "application/vnd.oci.empty.v1+json"
+                or config["digest"] != EMPTY_CONFIG or config["size"] != 2
+                or ("data" in config and config["data"] != "e30=")):
+            raise ValueError("Invalid OCI attestation config")
+        if "data" not in config or EMPTY_CONFIG in sizes:
+            checked_digest(config)
+        if not document["layers"]:
+            raise ValueError("Missing attestation layers")
+        for layer in document["layers"]:
+            if layer["mediaType"] != "application/vnd.in-toto+json" or "data" in layer:
+                raise ValueError("Unexpected attestation layer type")
+            checked_digest(layer)
+
     def inspect_root(descriptor):
         chain = []
         while True:
@@ -158,6 +184,7 @@ def verify_archive(path, images):
             layer_digests = [checked_digest(layer) for layer in document["layers"]]
             if config not in layers_by_config or layer_digests != layers_by_config[config]:
                 raise ValueError("OCI manifest differs from Docker save manifest")
+            image_manifests.add((root, media_type))
             return [*chain, config]
 
     chains = []
@@ -165,7 +192,17 @@ def verify_archive(path, images):
         index = documents["index.json"]
         if index.get("schemaVersion") != 2 or not isinstance(index["manifests"], list):
             raise ValueError("Invalid OCI index")
-        chains = [inspect_root(entry) for entry in index["manifests"]]
+        # Docker save can list referrers before their subjects in index.json.
+        attestations = []
+        for entry in index["manifests"]:
+            document = metadata[entry["digest"]]
+            if document.get("artifactType") == ATTESTATION_TYPE:
+                checked_digest(entry)
+                attestations.append((entry, document))
+            else:
+                chains.append(inspect_root(entry))
+        for entry, document in attestations:
+            verify_attestation(entry, document)
         if len({chain[-1] for chain in chains}) != len(chains):
             raise ValueError("Repeated OCI image")
     # Some classic engines write all four entries into manifest.json but
