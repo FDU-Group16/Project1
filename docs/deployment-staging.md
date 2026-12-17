@@ -86,6 +86,8 @@ done
 
 生产在 `$HOME/campus-resource-production/releases/<SHA>/` 保留 `release.json`、`images.tar.gz` 和部署源文件。清单含 main SHA、API/Web/PostgreSQL/Mailpit 四种镜像的 Docker 内容 ID、归档 SHA-256。校验通过后按本地 ID 建立 Compose 标签，运行迁移和健康检查。用 `python3 scripts/production-bundle.py verify <SHA> <发布目录>` 可离线复核交付物。备份对应发布目录与 `deployments.log`，即使 Actions artifact 过期仍可回退。镜像导出与生产离线导入的隔离回归可在有 Docker 的本机执行 `python3 scripts/test-offline-release.py`。[离线校验工具](../scripts/production-bundle.py)
 
+Docker 29 导出 Mailpit 时可能在 `index.json` 中附带构建证明。E-06 离线校验先核对四个运行镜像，再检查 Docker 证明的 `subject` 是否指向已验证的镜像清单，并核对空配置和 in-toto 层的类型、摘要、大小。附件只参与归档完整性检查，Compose 标签仍由四个运行镜像生成。
+
 ## 开发站的公开角色演示
 
 在包含本变更的版本中，打开开发站 `/test`，点任意演示账号即可进入业务页面。普通 HTTP 可用。所有访问者共用一份持久化演示数据，例如学生报修后，另一台设备上的调度员可以接单。
