@@ -1,5 +1,10 @@
 # M1 前端交接状态
 
+## 2026-12-17 M1-03、05、07、08 提前签到
+
+- [详情页](pages/LiveReservationDetailPage.vue) 提示开放时刻，提前 15 分钟显示输入框。预约确认、大屏和扫码页同步提示。[M1 API v1.1.0](../../../../../contracts/m1-public.md) 兼容性补充及 [CR-003](../../../../../docs/requirements/CR-003-M1提前签到.md) 待评审。
+- 本地构建、`node apps/web/src/modules/m1/tests/attendance.browser.cjs` 通过。另用 Chrome 桌面与 360 px 视口连接本地 M1 HTTP 和临时 PostgreSQL，使用合成 D 身份、房间数据和冻结时钟，输码与二维码链接均在开放时刻确认，刷新后仍已签到。待集成部署后验证真机扫码。
+
 ## 2026-12-14 M1-02、07–10、14
 
 - [路由](routes.ts)与 [M1 API v1.1.0](../../../../../contracts/m1-public.md)待评审。`/m1` 支持楼宇、房间、电源和个人冲突摘要，`/m1/breaches` 显示近 30 天及累计次数，预约详情可见维修免责。

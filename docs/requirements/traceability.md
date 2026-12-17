@@ -62,7 +62,7 @@
 | M1-05 我的预约与详情 | P0 | 已验证 | `services/m1/tests/test_behavior.py:test_m106_history_is_private_and_rebook_checks_current_rules`<br>`services/m1/tests/test_behavior.py:test_M1_06_AC1_M1_05_AC2_rebook_preserves_original_and_current` | — | — |
 | M1-06 再次预约（历史复用） | P0 | 已验证 | `services/m1/tests/test_behavior.py:test_M1_06_AC1_M1_05_AC2_rebook_preserves_original_and_current`<br>`services/m1/tests/test_behavior.py:test_m106_history_is_private_and_rebook_checks_current_rules` | — | — |
 | M1-07 签到屏与每日签到码 | P0 | 已验证 | `apps/web/src/modules/m1/tests/attendance.browser.cjs`<br>`services/m1/tests/test_behavior.py:test_M1_07_AC1_AC2_AC3_midnight_permissions_and_privacy` | `8135d0a` | — |
-| M1-08 学生签到 | P0 | 已验证 | `apps/web/src/modules/m1/tests/attendance.browser.cjs`<br>`services/m1/tests/test_behavior.py:test_M1_08_AC1_AC2_AC3_owner_room_day_and_time_window`<br>`services/m1/tests/test_behavior.py:test_M1_08_AC2_AC6_scan_owner_room_window_and_concurrency`<br>等共 5 项 | `b6d2734` | — |
+| M1-08 学生签到 | P0 | 已验证 | `apps/web/src/modules/m1/tests/attendance.browser.cjs`<br>`services/m1/tests/test_behavior.py:test_M1_08_AC1_AC2_AC3_owner_room_day_and_time_window`<br>`services/m1/tests/test_behavior.py:test_M1_08_AC2_AC6_scan_owner_room_window_and_concurrency`<br>等共 6 项 | `b6d2734` | — |
 | M1-09 提醒与违约调度 | P0 | 已验证 | `services/m1/tests/test_behavior.py:test_m105_exact_deadlines_restart_and_breach_idempotency`<br>`services/m1/tests/test_behavior.py:test_m105_downtime_skips_obsolete_reminders`<br>`services/m1/tests/test_fairness.py:test_M1_10_AC3_M1_09_AC5_concurrent_catchup_warns_on_third_only`<br>等共 4 项 | `b6d2734` | — |
 | M1-10 违约记录 | P0 | 已验证 | `services/m1/tests/test_fairness.py:test_M1_10_AC1_M1_10_AC2_personal_snapshot_summary_and_window_boundary`<br>`apps/web/src/modules/m1/tests/attendance.browser.cjs`<br>`services/m1/tests/test_fairness.py:test_M1_10_AC3_M1_09_AC5_concurrent_catchup_warns_on_third_only`<br>等共 4 项 | `8135d0a` | — |
 | M1-11 运营统计 | P0 | 已验证 | `services/m1/tests/test_behavior.py:test_m107_statistics_facts_and_permissions` | — | — |
@@ -111,7 +111,7 @@
 
 - 需求总数：102
 - 已验证：54 · 已实现：14 · 已延期：26 · 未开始：8
-- 未匹配到测试编号的 P0 验收标准：129 项
+- 未匹配到测试编号的 P0 验收标准：128 项
 
 ## 待核对测试引用的 P0 验收标准
 
@@ -191,7 +191,6 @@
 - `M1-05-AC4`
 - `M1-06-AC2`
 - `M1-06-AC3`
-- `M1-08-AC5`
 - `M1-09-AC4`
 - `M1-09-AC7`
 - `M1-11-AC1`

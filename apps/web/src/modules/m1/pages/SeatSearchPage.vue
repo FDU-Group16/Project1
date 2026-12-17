@@ -185,7 +185,7 @@ async function reserve() {
           <button class="ui-button ui-button--primary" :disabled="loading">
             <AppIcon name="search" :size="16" />{{ loading ? '正在查询…' : '查询座位' }}
           </button>
-          <span class="feature-note">北京时间 · 按整点小时预约 · 单次最长 {{ maxHours }} 小时 · 开始前可以取消</span>
+          <span class="feature-note">北京时间 · 按整点小时预约 · 单次最长 {{ maxHours }} 小时 · 开始前未签到可取消</span>
         </div>
       </fieldset>
       <p v-if="formError" class="feature-error" role="alert">{{ formError }}</p>
@@ -209,7 +209,7 @@ async function reserve() {
     <section v-if="selected" class="feature-panel ui-panel selection" aria-live="polite">
       <h2>确认预约 {{ selected.roomName }} · {{ selected.number }} 号座位</h2>
       <p>{{ filters.date }} {{ hourLabel(filters.start) }}–{{ hourLabel(filters.end) }} · 北京时间</p>
-      <p class="feature-note">请在开始后 15 分钟内签到，否则自动取消并记一次违约。</p>
+      <p class="feature-note">可提前 15 分钟签到，开始后满 15 分钟仍未签到将自动取消并记一次违约。</p>
       <p v-if="reservationError" class="feature-error" role="alert">{{ reservationError }}</p>
       <div class="feature-actions">
         <button class="ui-button ui-button--primary" :disabled="reserving || !hasPermission('seat:reserve')" @click="reserve">{{ reserving ? '正在预约…' : '确认预约' }}</button>

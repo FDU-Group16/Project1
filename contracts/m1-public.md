@@ -1,5 +1,7 @@
 # M1 public API v1.1.0
 
+2026-12-17 compatibility note (CR-003, pending review): typed check-in, room lookup and scan confirmation use [start−15m, start+15m). The first checkedInAt may precede startsAt. The reserved seat interval still begins at startsAt.
+
 2026-12-14 additions and check-in error refinement, pending affected-owner review.
 
 All endpoints require `Authorization: Bearer <D identity token>`. The identity adapter verifies every bearer with D `/api/v1/auth/me`. Responses include `X-Dependency-Mode: real`. Errors use Problem Details `{type,title,status,code,detail}`. Missing identity is 401; permission mismatch 403; missing resource 404; conflicts 409; invalid input 422; unavailable dependencies/configuration 503. APIs accept only UTC RFC3339 timestamps ending in `Z` (fractional seconds up to six digits). Intervals are half-open.
@@ -12,8 +14,8 @@ All endpoints require `Authorization: Bearer <D identity token>`. The identity a
 | POST `/api/v1/reservations` | `{roomId,seatId,startsAt,endsAt}` and mandatory Idempotency-Key (1..128 characters) | reservation; seat:reserve; idempotent by user+key; changed payload 409; reached upcoming quota returns 409 `RESERVATION_QUOTA_EXCEEDED` |
 | GET `/api/v1/reservations` | scope=current\|history (default current), offset>=0, limit=1..100 | `{items:[reservation],total}`; only caller's reservations |
 | GET `/api/v1/reservations/{id}` | — | caller-owned reservation |
-| POST `/api/v1/reservations/{id}/cancel` | — | caller-owned reservation; only before start; repeated cancellation is idempotent |
-| POST `/api/v1/reservations/{id}/check-in` | `{code}` | caller-owned reservation; only `[start,start+15m)` and correct current room daily code; lock returns 429 `CHECKIN_LOCKED` |
+| POST `/api/v1/reservations/{id}/cancel` | — | caller-owned RESERVED reservation before start; repeated cancellation is idempotent |
+| POST `/api/v1/reservations/{id}/check-in` | `{code}` | caller-owned reservation; only `[start−15m,start+15m)` and correct current room daily code; lock returns 429 `CHECKIN_LOCKED` |
 | POST `/api/v1/reservations/{id}/rebook` | `{startsAt,endsAt}` and mandatory Idempotency-Key | new reservation of the same seat; applies current authorization/availability/conflict limits |
 | GET `/api/v1/check-in` | required roomId only, never code | caller’s matching reservation in the server-side window, seat:reserve. No state change. Otherwise 404 `NO_RESERVATION_TO_CHECK_IN` |
 | POST `/api/v1/check-in` | `{roomId,code}` after user confirmation | same response and limits as reservation check-in, seat:reserve. 404 `NO_RESERVATION_TO_CHECK_IN` if no matching personal reservation in this room and window |

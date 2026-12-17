@@ -6,7 +6,7 @@
 | --- | --- |
 | M1-01/02 | `pages/SeatSearchPage.vue` + `api.ts`；带插座筛选、整点时段查询、实时座位选择、院系范围由后端执行 |
 | M1-03 | `search.ts` 的北京时间→UTC 转换、配置时长；预约确认使用幂等键，查询/条件变化清理旧结果；`pages/SettingsPage.vue` 可配置最大时长 |
-| M1-04 | `components/CheckInForm.vue` Web 编码签到；`pages/RoomStatusPage.vue` 管理员当日编码展示；服务端校验 `[start,start+15min)` |
+| M1-04 | `components/CheckInForm.vue` Web 编码签到；`pages/RoomStatusPage.vue` 管理员当日编码展示；服务端校验 `[start−15min,start+15min)` |
 | M1-05 | `pages/BreachesPage.vue` 分页失约记录与关联预约；提醒/到期由后端调度，前端不假装通知已送达 |
 | M1-06 | `pages/LiveReservationsPage.vue` 当前/历史分页、详情/取消；`components/RebookForm.vue` 同座位重新预约且重新校验 |
 | M1-07 | `pages/OperationsPage.vue` 日期筛选、总计/房间/座位统计，不展示学生身份 |
