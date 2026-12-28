@@ -180,13 +180,16 @@ class M1Behavior(unittest.TestCase):
         def scan(user='dev-student-cs', **changes):
             return self.client.post('/api/v1/check-in', json={**body, **changes}, headers=self.headers(user))
 
+        start = BASE + timedelta(hours=2)
+        self.clock = start - timedelta(minutes=15, seconds=1)
+        lookup = '/api/v1/check-in?roomId=public'
+        self.assertEqual(self.client.get(lookup, headers=self.headers()).status_code, 404)
         self.assertEqual(scan().json()['code'], 'NO_RESERVATION_TO_CHECK_IN')
-        self.clock = BASE + timedelta(hours=2)
+        self.clock += timedelta(seconds=1)
         self.assertEqual(scan('dev-room-admin').status_code, 403)
         self.assertEqual(scan('dev-student-ee').status_code, 404)
         self.assertEqual(scan(roomId='cs').status_code, 404)
         self.assertEqual(scan(reservationId=booking['id']).status_code, 422)
-        lookup = '/api/v1/check-in?roomId=public'
         self.assertEqual(self.client.get(lookup, headers=self.headers('dev-student-ee')).status_code, 404)
         preview = self.client.get(lookup, headers=self.headers()).json()
         self.assertEqual((preview['id'], preview['status']), (booking['id'], 'RESERVED'))
@@ -196,9 +199,11 @@ class M1Behavior(unittest.TestCase):
             self.assertEqual(reply.status_code, 200, reply.text)
             self.assertEqual(reply.json()['id'], booking['id'])
             self.assertEqual(reply.json()['status'], 'CHECKED_IN')
-        self.clock += timedelta(minutes=14)
+            self.assertEqual(reply.json()['checkedInAt'], utc_text(self.clock))
+        self.clock = start + timedelta(minutes=14, seconds=59)
         self.assertEqual(scan().json()['checkedInAt'], replies[0].json()['checkedInAt'])
-        self.clock += timedelta(minutes=1)
+        self.clock += timedelta(seconds=1)
+        self.assertEqual(self.client.get(lookup, headers=self.headers()).status_code, 404)
         self.assertEqual(scan().status_code, 404)
         with core.DB.connection() as conn:
             changes = conn.execute("SELECT * FROM provenance WHERE action='CHECKED_IN'").fetchall()
@@ -276,6 +281,33 @@ class M1Behavior(unittest.TestCase):
         self.clock+=timedelta(minutes=15)
         denied = self.client.post(path, json={'code': code}, headers=self.headers())
         self.assertEqual((denied.status_code, denied.json()['code']), (409, 'CHECKIN_CLOSED'))
+
+    def test_M1_08_AC2_AC5_early_checkin_and_pending_reminder(self):
+        booking = self.book(start=3, end=5).json()
+        path = f"/api/v1/reservations/{booking['id']}/check-in"
+        body = {'code': checkin.daily_code('public', BASE)}
+        start = BASE + timedelta(hours=3)
+        self.clock = start - timedelta(minutes=15, seconds=1)
+        denied = self.client.post(path, json=body, headers=self.headers())
+        self.assertEqual(denied.status_code, 409)
+        self.assertEqual(denied.json()['code'], 'CHECKIN_NOT_OPEN')
+        self.assertEqual(denied.json()['detail'], '签到时间为 10:45–11:15')
+
+        self.clock += timedelta(seconds=1)
+        scheduler.process_due()
+        result = self.client.post(path, json=body, headers=self.headers())
+        self.assertEqual(result.status_code, 200, result.text)
+        self.assertEqual(result.json()['checkedInAt'], utc_text(self.clock))
+        self.assertEqual(result.json()['startsAt'], booking['startsAt'])
+        # M1-08-AC5: suppress the queued reminder and skip the later reminder and no-show.
+        self.assertEqual(scheduler.flush_outbox()['suppressed'], 1)
+        self.clock = start + timedelta(minutes=10)
+        scheduler.process_due()
+        self.clock = start + timedelta(minutes=15)
+        self.assertEqual(scheduler.process_due(), 0)
+        with core.DB.connection() as conn:
+            notices = conn.execute("SELECT state FROM outbox WHERE kind='notification'").fetchall()
+        self.assertEqual([notice['state'] for notice in notices], ['SUPPRESSED'])
 
     def test_m104_deadline_rechecked_after_lock_wait(self):
         reservation=self.book().json()

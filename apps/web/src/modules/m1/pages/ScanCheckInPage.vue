@@ -37,7 +37,7 @@ onMounted(() => requestBooking());
     <header class="feature-header">
       <p class="ui-eyebrow">CHECK IN</p>
       <h1>{{ booking?.checkedInAt ? '签到成功' : '扫码签到' }}</h1>
-      <p>请核对现场的自习室和座位。预约开始后 15 分钟内可签到。</p>
+      <p>请核对现场的自习室和座位。可提前 15 分钟签到，预约开始后满 15 分钟截止。</p>
     </header>
     <div class="feature-panel ui-panel">
       <p v-if="busy && !booking" role="status">正在查找本人的预约…</p>
